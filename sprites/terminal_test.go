@@ -63,7 +63,8 @@ func TestTerminalDial(t *testing.T) {
 	}
 }
 
-func TestTerminalFrames(t *testing.T) {
+func socketFixture(t *testing.T, serve func(*websocket.Conn, *http.Request)) *Client {
+	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if errors.Is(err, os.ErrPermission) {
 		t.Skip("loopback listener unavailable")
@@ -74,14 +75,38 @@ func TestTerminalFrames(t *testing.T) {
 			_, _ = io.WriteString(w, spriteRecord("sprite-1", "running"))
 			return
 		}
-		assert.Equal(t, "/v1/sprites/sprite-1/exec", r.URL.Path)
+
 		upgrader := websocket.Upgrader{}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if !assert.NoError(t, err) {
 			return
 		}
 		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		serve(conn, r)
+	})
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+	server.Start()
+	t.Cleanup(server.Close)
+	client, err := New(Config{Endpoint: server.URL})
+	require.NoError(t, err)
+	return client
+}
+
+func TestTerminalFrames(t *testing.T) {
+	client := socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.Equal(t, "/v1/sprites/sprite-1/exec", r.URL.Path)
+		assert.Equal(t, "true", r.URL.Query().Get("tty"))
+		var resize struct {
+			Type       string
+			Cols, Rows uint16
+		}
+		if !assert.NoError(t, conn.ReadJSON(&resize)) {
+			return
+		}
+		assert.Equal(t, "resize", resize.Type)
+		assert.Equal(t, uint16(80), resize.Cols)
+		assert.Equal(t, uint16(24), resize.Rows)
 		kind, input, err := conn.ReadMessage()
 		assert.NoError(t, err)
 		assert.Equal(t, websocket.BinaryMessage, kind)
@@ -90,14 +115,9 @@ func TestTerminalFrames(t *testing.T) {
 		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte("ready")))
 		assert.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"exit","exit_code":7}`)))
 	})
-	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
-	server.Start()
-	t.Cleanup(server.Close)
-	client, err := New(Config{Endpoint: server.URL})
-	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	term, err := client.OpenTerminal(ctx, testRef(), sandbox.Command{Argv: []string{"sh"}})
+	term, err := client.OpenTerminalWithOptions(ctx, testRef(), sandbox.Command{Argv: []string{"sh"}}, TerminalOptions{Cols: 80, Rows: 24})
 	require.NoError(t, err)
 	defer term.Close()
 	_, err = io.Copy(term, strings.NewReader("command"))
@@ -109,6 +129,94 @@ func TestTerminalFrames(t *testing.T) {
 	code, ok := term.ExitCode()
 	assert.True(t, ok)
 	assert.Equal(t, 7, code)
+}
+
+func TestProcessFrames(t *testing.T) {
+	client := socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		if r.URL.Path == "/v1/sprites/sprite-1/exec" {
+			assert.False(t, r.URL.Query().Has("tty"))
+			assert.Equal(t, "true", r.URL.Query().Get("stdin"))
+		} else {
+			assert.Equal(t, "/v1/sprites/sprite-1/exec/42", r.URL.Path)
+		}
+		for _, want := range [][]byte{{0, 'x'}, {4}} {
+			kind, input, err := conn.ReadMessage()
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.Equal(t, websocket.BinaryMessage, kind)
+			assert.Equal(t, want, input)
+		}
+		assert.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session_info","session_id":"42"}`)))
+		for _, frame := range [][]byte{{1, 0, 2, 3, 255}, {2, 'e'}, {3, 7}} {
+			assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, frame))
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	proc, err := client.OpenProcess(ctx, testRef(), sandbox.Command{Argv: []string{"cat"}})
+	require.NoError(t, err)
+	for i := range 2 {
+		_, err = proc.Stdin().Write([]byte("x"))
+		require.NoError(t, err)
+		require.NoError(t, proc.Stdin().Close())
+		out := make([]byte, 4)
+		_, err = io.ReadFull(proc.Stdout(), out)
+		require.NoError(t, err)
+		require.Equal(t, []byte{0, 2, 3, 255}, out)
+		stderr, err := io.ReadAll(proc.Stderr())
+		require.NoError(t, err)
+		require.Equal(t, "e", string(stderr))
+		result, err := proc.Wait()
+		require.NoError(t, err)
+		require.Equal(t, new(7), result.ExitCode)
+		ref := proc.(sandbox.ReferencedProcess).Ref()
+		require.Equal(t, "42", ref.ID)
+		require.NoError(t, proc.Close())
+		if i == 0 {
+			proc, err = client.AttachProcess(ctx, ref)
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestExecStreamCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.False(t, r.URL.Query().Has("tty"))
+		assert.Equal(t, "false", r.URL.Query().Get("stdin"))
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{1, 'x'}))
+		_, _, _ = conn.ReadMessage()
+	})
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.ExecStream(ctx, testRef(), sandbox.Command{Argv: []string{"sleep", "10"}}, writer, nil)
+		_ = writer.CloseWithError(err)
+		done <- err
+	}()
+	var first [1]byte
+	_, err := io.ReadFull(reader, first[:])
+	require.NoError(t, err)
+	require.Equal(t, byte('x'), first[0])
+	cancel()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation left stream blocked")
+	}
+}
+
+func TestStaleProcessDoesNotDial(t *testing.T) {
+	dialer := &fixtureDialer{}
+	client, err := New(Config{Token: "secret", HTTPClient: &http.Client{Transport: spriteTransport(t, lookupReply("replacement"))}, WebSocketDialer: dialer})
+	require.NoError(t, err)
+	_, err = client.OpenProcess(t.Context(), testRef(), sandbox.Command{Argv: []string{"cat"}})
+	require.ErrorIs(t, err, sandbox.ErrStale)
+	require.Empty(t, dialer.url)
 }
 
 type message struct {

@@ -65,13 +65,13 @@ type process struct {
 func (p *process) Ref() sandbox.CommandRef { p.mu.Lock(); defer p.mu.Unlock(); return p.ref }
 
 func (c *Client) openProcess(ctx context.Context, ref sandbox.SandboxRef, target route, op string) (sandbox.Process, error) {
-	connection, err := c.openExecTerminal(ctx, ref, target, op)
+	ctx = cmp.Or(ctx, context.Background())
+	conn, err := c.dialExec(ctx, ref, target, op)
 	if err != nil {
 		return nil, err
 	}
-	conn := connection.conn
 	p := &process{ref: sandbox.CommandRef{Sandbox: ref}}
-	p.Process = execwire.NewProcess(ctx, connection.Close, func(data []byte) error {
+	p.Process = execwire.NewProcess(ctx, func() error { return closeExec(conn) }, func(data []byte) error {
 		frame := make([]byte, len(data)+1)
 		copy(frame[1:], data)
 		if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
@@ -120,17 +120,13 @@ func (c *Client) AttachTerminal(ctx context.Context, command sandbox.CommandRef)
 	return execwire.AsTerminal(c.openExecTerminal(ctx, command.Sandbox, target, op))
 }
 
-func (c *Client) openExecTerminal(ctx context.Context, ref sandbox.SandboxRef, target route, op string) (*terminal, error) {
+func (c *Client) dialExec(ctx context.Context, ref sandbox.SandboxRef, target route, op string) (*websocket.Conn, error) {
 	target = c.verifyRoute(ctx, ref, target, op)
 	if target.Err != nil {
 		return nil, target.Err
 	}
-	return c.openTerminal(ctx, httpwire.WebSocketURL(c.endpoint)+target.Path)
-}
-
-func (c *Client) openTerminal(ctx context.Context, endpoint string) (*terminal, error) {
-	ctx = cmp.Or(ctx, context.Background())
-	req, err := httpwire.Request(ctx, http.MethodGet, endpoint, "open Sprite terminal", nil, httpwire.RequestHeaders{BearerToken: c.token, Authenticate: c.auth})
+	endpoint := httpwire.WebSocketURL(c.endpoint) + target.Path
+	req, err := httpwire.Request(ctx, http.MethodGet, endpoint, op, nil, httpwire.RequestHeaders{BearerToken: c.token, Authenticate: c.auth})
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +138,15 @@ func (c *Client) openTerminal(ctx context.Context, endpoint string) (*terminal, 
 		resp.Body.Close()
 	}
 	conn.SetReadLimit(4 << 20)
+	return conn, nil
+}
+
+func (c *Client) openExecTerminal(ctx context.Context, ref sandbox.SandboxRef, target route, op string) (*terminal, error) {
+	ctx = cmp.Or(ctx, context.Background())
+	conn, err := c.dialExec(ctx, ref, target, op)
+	if err != nil {
+		return nil, err
+	}
 	t := &terminal{conn: conn}
 	t.stop = context.AfterFunc(ctx, func() {
 		t.fail(ctx.Err())
@@ -243,9 +248,13 @@ func (t *terminal) Close() error {
 	t.closed = true
 	t.mu.Unlock()
 	t.stop()
+	return closeExec(t.conn)
+}
+
+func closeExec(conn *websocket.Conn) error {
 	deadline := time.Now().Add(websocketCloseTimeout)
-	_ = t.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline)
-	return t.Terminal.Close()
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline)
+	return conn.Close()
 }
 
 func (t *terminal) SessionID() string {
@@ -317,12 +326,15 @@ const websocketCloseTimeout = time.Second
 // ExecStream uses WebSocket message boundaries to keep arbitrary command
 // output separate from stderr and provider-issued exit status.
 func (c *Client) ExecStream(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command, stdout, stderr io.Writer) (sandbox.Result, error) {
-	connection, err := c.openExecTerminal(ctx, ref, execRoute(ref, cmd, false), "exec Sprite")
+	ctx = cmp.Or(ctx, context.Background())
+	conn, err := c.dialExec(ctx, ref, execRoute(ref, cmd, false), "exec Sprite")
 	if err != nil {
 		return sandbox.Result{}, err
 	}
-	defer connection.Close()
-	return readExecMessagesWithSession(connection.conn, stdout, stderr, nil)
+	defer closeExec(conn)
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	return readExecMessagesWithSession(conn, stdout, stderr, nil)
 }
 
 func readExecMessagesWithSession(conn interface {

@@ -132,7 +132,15 @@ func updateText(update *acp.SessionNotification) *acp.ContentBlockText {
 
 func (p *peer) emitUpdate(update acp.SessionNotification) error {
 	if message := update.Update.AgentMessageChunk; message != nil {
-		p.output = append(p.output, message.Content)
+		content := message.Content
+		if p.emit != nil {
+			var err error
+			content, err = sanitize(content, nil)
+			if err != nil {
+				return p.fail(failure("copy agent output", sandbox.ErrState, sandbox.Unknown, err))
+			}
+		}
+		p.output = append(p.output, content)
 	}
 	event := Event{Type: SessionUpdate, Update: &update}
 	if _, ok := update.Meta[einowire.ToolKey]; ok {
@@ -301,36 +309,29 @@ func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionR
 		p.mu.Unlock()
 		return denied, nil
 	}
-	if err := p.event(Event{Type: PermissionRequested, Permission: &visible}); err != nil {
+	observer := visible
+	if p.emit != nil && p.permission != nil {
+		observer, err = sanitize(visible, nil)
+		if err != nil {
+			p.fail(failure("copy permission request", sandbox.ErrState, sandbox.Unknown, err))
+			p.mu.Unlock()
+			return denied, nil
+		}
+	}
+	if err := p.event(Event{Type: PermissionRequested, Permission: &observer}); err != nil {
 		p.mu.Unlock()
 		return denied, nil
 	}
 	p.mu.Unlock()
-	response := denied
-	if p.permission != nil {
-		decisionCtx, cancel := context.WithCancel(ctx)
-		stopTurn := context.AfterFunc(p.turnCtx, cancel)
-		decision, err := p.permission(decisionCtx, visible)
-		if err == nil && decisionCtx.Err() == nil && decision.Outcome.Validate() == nil {
-			if decision.Outcome.Cancelled != nil {
-				response = decision
-			}
-			if selected := decision.Outcome.Selected; selected != nil {
-				for _, option := range req.Options {
-					if selected.OptionId == option.OptionId {
-						response = decision
-						break
-					}
-				}
-			}
-		}
-		stopTurn()
-		cancel()
-	}
+	response := p.decidePermission(ctx, visible, req.Options, denied)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.sessionID != string(req.SessionId) || p.err != nil {
 		return denied, nil
+	}
+	// Acceptance precedes PermissionResolved. Later cancellation stops the turn.
+	if ctx.Err() != nil || p.turnCtx.Err() != nil {
+		response = denied
 	}
 	visibleResponse, err := sanitize(response, p.secrets)
 	if err != nil {
@@ -341,6 +342,32 @@ func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionR
 		return denied, nil
 	}
 	return response, nil
+}
+
+func (p *peer) decidePermission(ctx context.Context, visible acp.RequestPermissionRequest, options []acp.PermissionOption, denied acp.RequestPermissionResponse) acp.RequestPermissionResponse {
+	if p.permission == nil || ctx.Err() != nil || p.turnCtx.Err() != nil {
+		return denied
+	}
+	decisionCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopTurn := context.AfterFunc(p.turnCtx, cancel)
+	defer stopTurn()
+
+	decision, err := p.permission(decisionCtx, visible)
+	if err != nil || decisionCtx.Err() != nil || decision.Outcome.Validate() != nil {
+		return denied
+	}
+	if decision.Outcome.Cancelled != nil {
+		return decision
+	}
+	if selected := decision.Outcome.Selected; selected != nil {
+		for _, option := range options {
+			if selected.OptionId == option.OptionId {
+				return decision
+			}
+		}
+	}
+	return denied
 }
 
 // Local terminal and filesystem callbacks are deliberately not advertised: the

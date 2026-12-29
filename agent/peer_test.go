@@ -78,25 +78,99 @@ func TestPeerSanitizeFailure(t *testing.T) {
 	require.Empty(t, output)
 }
 
-func TestPermissionEventsCannotModifyProtocolOptions(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	p := &peer{sessionID: "session", turnCtx: ctx, cancel: cancel, emit: func(event Event) error {
-		switch event.Type {
-		case PermissionRequested:
-			event.Permission.Options[0].OptionId = "unexpected"
-		case PermissionResolved:
-			event.Decision.Outcome.Selected.OptionId = "unexpected"
+func TestSessionUpdateCannotModifyOutput(t *testing.T) {
+	c := reusableClient(t, newEinoFixtureProvider(true), 0)
+	req := Request{Input: []acp.ContentBlock{acp.TextBlock("current")}}
+	result, err := c.Run(t.Context(), req, func(e Event) error {
+		if e.Type == SessionUpdate && e.Update.Update.AgentMessageChunk != nil {
+			e.Update.Update.AgentMessageChunk.Content.Text.Text = "observer edit"
 		}
 		return nil
-	}, permission: func(_ context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-		return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: req.Options[0].OptionId}}}, nil
-	}}
-	request := acp.RequestPermissionRequest{SessionId: "session", Options: []acp.PermissionOption{{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce}, {OptionId: "deny", Name: "Deny", Kind: acp.PermissionOptionKindRejectOnce}}}
-	response, err := p.RequestPermission(ctx, request)
+	})
 	require.NoError(t, err)
-	require.Equal(t, acp.PermissionOptionId("deny"), response.Outcome.Selected.OptionId)
-	require.Equal(t, acp.PermissionOptionId("allow"), request.Options[0].OptionId)
+	require.Len(t, result.Output, 1)
+	require.Len(t, result.Messages, 2)
+	require.Equal(t, "ok", result.Messages[1].Content)
+	require.Equal(t, result.Messages[1].Content, result.Output[0].Text.Text)
+}
+
+func TestPermissionEventsCannotModifyProtocolOptions(t *testing.T) {
+	for _, replacement := range []acp.PermissionOptionId{"unexpected", "allow"} {
+		t.Run(string(replacement), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			request := acp.RequestPermissionRequest{SessionId: "session", Options: []acp.PermissionOption{
+				{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "deny", Name: "Deny", Kind: acp.PermissionOptionKindRejectOnce},
+			}}
+			var seen acp.PermissionOptionId
+			p := &peer{sessionID: "session", turnCtx: ctx, cancel: cancel, emit: func(event Event) error {
+				switch event.Type {
+				case PermissionRequested:
+					event.Permission.Options[1].OptionId = replacement
+				case PermissionResolved:
+					event.Decision.Outcome.Selected.OptionId = "unexpected"
+				}
+				return nil
+			}, permission: func(_ context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+				seen = req.Options[1].OptionId
+				return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: seen}}}, nil
+			}}
+			response, err := p.RequestPermission(ctx, request)
+			require.NoError(t, err)
+			require.Equal(t, acp.PermissionOptionId("deny"), response.Outcome.Selected.OptionId)
+			require.Equal(t, acp.PermissionOptionId("deny"), seen)
+			require.Equal(t, acp.PermissionOptionId("deny"), request.Options[1].OptionId)
+		})
+	}
+}
+
+func TestPermissionCancellationOrder(t *testing.T) {
+	for _, when := range []string{"before", "requested", "handler", "resolved", "request context"} {
+		t.Run(when, func(t *testing.T) {
+			turn, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			if when == "before" {
+				cancel()
+			}
+			if when == "request context" {
+				stop()
+			}
+			req := acp.RequestPermissionRequest{SessionId: "session", Options: []acp.PermissionOption{{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce}}}
+			called, resolved := false, 0
+			p := &peer{sessionID: "session", turnCtx: turn, cancel: cancel, emit: func(e Event) error {
+				if e.Type == PermissionRequested && when == "requested" {
+					cancel()
+				}
+				if e.Type == PermissionResolved {
+					resolved++
+					require.Equal(t, when == "resolved", e.Decision.Outcome.Selected != nil)
+					if when == "resolved" {
+						cancel()
+					}
+				}
+				return nil
+			}, permission: func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+				called = true
+				if when == "handler" {
+					cancel()
+				}
+				return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: "allow"}}}, nil
+			}}
+			got, err := p.RequestPermission(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, when == "handler" || when == "resolved", called)
+			require.Equal(t, 1, resolved)
+			if when == "resolved" {
+				require.ErrorIs(t, turn.Err(), context.Canceled)
+				require.Equal(t, acp.PermissionOptionId("allow"), got.Outcome.Selected.OptionId)
+			} else {
+				require.NotNil(t, got.Outcome.Cancelled)
+			}
+		})
+	}
 }
 
 func TestPeerPreservesUnmatchedCredentialPrefix(t *testing.T) {

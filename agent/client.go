@@ -144,7 +144,7 @@ type Client struct {
 	mu        sync.Mutex
 	active    map[*activeRun]struct{}
 	idle      map[SessionRef]*liveSession
-	processes map[*processRetirement]struct{}
+	processes map[*processRetirement]struct{} // nil unless the provider can replace headers
 	closed    bool
 }
 
@@ -163,7 +163,11 @@ func New(provider Provider, config Config) (*Client, error) {
 	if provider == nil || config.Launch.Start == nil || !path.IsAbs(config.Cwd) || config.MinimumTokenValidity < 0 || config.ProcessIdleTimeout < 0 {
 		return nil, failure("configure ACP client", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
 	}
-	return &Client{provider: provider, config: config, active: make(map[*activeRun]struct{}), idle: make(map[SessionRef]*liveSession), processes: make(map[*processRetirement]struct{})}, nil
+	c := &Client{provider: provider, config: config, active: make(map[*activeRun]struct{}), idle: make(map[SessionRef]*liveSession)}
+	if _, ok := provider.(sandbox.HeaderUpdater); ok {
+		c.processes = make(map[*processRetirement]struct{})
+	}
+	return c, nil
 }
 
 // Run includes the sandbox reference in the result when known, even on failure.
@@ -395,12 +399,9 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 		session.close(out.StopReason != "")
 	}()
 	if reused {
-		if err := validateCapabilities(req.Input, credentials.mcp, session.caps); err != nil {
+		if err := session.validate(req, credentials.mcp, c.config.Launch.Eino); err != nil {
 			return out, err
 		}
-	}
-	if err := session.compatible(req, c.config.Launch.Eino); err != nil {
-		return out, err
 	}
 	if !session.eino {
 		meta = nil
@@ -418,9 +419,9 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 	if !session.healthy() {
 		return out, failure("start agent turn", sandbox.ErrTemporary, sandbox.NotDispatched, nil)
 	}
-	listener.start(ref.SessionID)
+	listener.start(out.Session.SessionID)
 	session.router.current.Store(listener)
-	response, promptErr := prompt(ctx, session.conn, session.process, acp.PromptRequest{SessionId: acp.SessionId(ref.SessionID), Prompt: req.Input, Meta: meta})
+	response, promptErr := prompt(ctx, session.conn, session.process, acp.PromptRequest{SessionId: acp.SessionId(out.Session.SessionID), Prompt: req.Input, Meta: meta})
 	session.router.current.Store(nil)
 	if redactString(string(response.StopReason), credentials.secrets) != string(response.StopReason) {
 		out.Output, _ = listener.finish()
@@ -459,9 +460,6 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 }
 
 func (c *Client) establishSession(ctx context.Context, conn *acp.ClientSideConnection, caps acp.AgentCapabilities, req Request, credentials resolvedCredentials, ref *SessionRef, active *activeRun) error {
-	if err := validateCapabilities(req.Input, credentials.mcp, caps); err != nil {
-		return err
-	}
 	if err := credentials.checkValidity(c.config.MinimumTokenValidity); err != nil {
 		return err
 	}

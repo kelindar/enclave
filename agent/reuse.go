@@ -59,7 +59,10 @@ type liveSession struct {
 	retiring  bool
 }
 
-func (s *liveSession) compatible(req Request, requireWorker bool) error {
+func (s *liveSession) validate(req Request, mcp []acp.McpServer, requireWorker bool) error {
+	if err := validateCapabilities(req.Input, mcp, s.caps); err != nil {
+		return err
+	}
 	if !s.eino && !requireWorker && !requiresEino(req) && req.TurnID == "" {
 		return nil
 	}
@@ -88,6 +91,9 @@ type processRetirement struct {
 }
 
 func (c *Client) confirmRetirement(record *processRetirement) {
+	if record == nil {
+		return
+	}
 	c.mu.Lock()
 	delete(c.processes, record)
 	c.mu.Unlock()
@@ -96,6 +102,9 @@ func (c *Client) confirmRetirement(record *processRetirement) {
 // No further confirmation can arrive for this record. Equivalent failures
 // need only one guard until the sandbox is deleted.
 func (c *Client) unresolvedExit(record *processRetirement) {
+	if record == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for other := range c.processes {
@@ -168,10 +177,13 @@ func (c *Client) openSession(ctx context.Context, req Request, credentials resol
 	processCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	stopSetup := context.AfterFunc(ctx, stop)
 	defer stopSetup()
-	record := &processRetirement{ref: ref.Sandbox, headers: headerKey(credentials.headers)}
-	c.mu.Lock()
-	c.processes[record] = struct{}{}
-	c.mu.Unlock()
+	var record *processRetirement
+	if c.processes != nil {
+		record = &processRetirement{ref: ref.Sandbox, headers: headerKey(credentials.headers)}
+		c.mu.Lock()
+		c.processes[record] = struct{}{}
+		c.mu.Unlock()
+	}
 	process, err := c.provider.OpenProcess(processCtx, ref.Sandbox, cmd)
 	if err != nil {
 		stop()
@@ -207,7 +219,7 @@ func (c *Client) openSession(ctx context.Context, req Request, credentials resol
 	if err := initialized.Meta.Get(einowire.WorkerKey, &session.worker); err != nil {
 		session.worker = einowire.Capabilities{}
 	}
-	if err := session.compatible(req, c.config.Launch.Eino); err != nil {
+	if err := session.validate(req, credentials.mcp, c.config.Launch.Eino); err != nil {
 		return nil, err
 	}
 	if err := c.establishSession(ctx, conn, session.caps, req, credentials, ref, active); err != nil {
@@ -382,6 +394,9 @@ func (c *Client) prepareHeaderUpdate(active *activeRun, ref sandbox.SandboxRef, 
 }
 
 func (c *Client) checkRetirements(ref sandbox.SandboxRef) error {
+	if c.processes == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for record := range c.processes {

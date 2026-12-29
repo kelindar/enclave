@@ -46,6 +46,7 @@ func TestCallbackCancellation(t *testing.T) {
 			result, err := c.Run(ctx, Request{Input: []acp.ContentBlock{acp.TextBlock("test")}}, func(event Event) error {
 				if event.Type == SessionReady {
 					ref = *event.Session
+					event.Session.SessionID = "changed"
 					if e := c.DeleteSandbox(ctx, ref.Sandbox); !isConflict(e) {
 						return sandbox.ErrState
 					}
@@ -79,7 +80,7 @@ func isConflict(err error) bool {
 }
 
 type deletingProvider struct {
-	*fixtureProvider
+	*headerFixtureProvider
 	entered, release chan struct{}
 }
 
@@ -97,7 +98,7 @@ func (p *deletingProvider) Delete(ctx context.Context, ref sandbox.SandboxRef) e
 }
 
 func TestDeleteAdmission(t *testing.T) {
-	p := &deletingProvider{&fixtureProvider{}, make(chan struct{}), make(chan struct{})}
+	p := &deletingProvider{&headerFixtureProvider{fixtureProvider: &fixtureProvider{}}, make(chan struct{}), make(chan struct{})}
 	c := reusableClient(t, p, 0)
 	record := &processRetirement{ref: fixtureRef, required: true, unresolved: true}
 	c.processes[record] = struct{}{}
@@ -130,9 +131,29 @@ func (p lostStart) OpenProcess(context.Context, sandbox.SandboxRef, sandbox.Comm
 	return nil, &sandbox.Error{Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown}
 }
 
+func TestNoRetirementWithoutHeaderUpdates(t *testing.T) {
+	for _, p := range []Provider{lostStart{&fixtureProvider{}}, &fixtureProvider{disconnect: true}, &immutableFixture{fixtureProvider: &fixtureProvider{disconnect: true}}} {
+		c := reusableClient(t, p, 0)
+		for _, id := range []string{"one", "two"} {
+			ref := fixtureRef
+			ref.ID = id
+			_, err := c.Run(t.Context(), Request{Sandbox: &ref, Input: []acp.ContentBlock{acp.TextBlock("test")}}, nil)
+			require.Error(t, err)
+		}
+		c.mu.Lock()
+		records := len(c.processes)
+		c.mu.Unlock()
+		require.Zero(t, records)
+	}
+}
+
 func TestUnconfirmedProcessRecords(t *testing.T) {
 	for _, p := range []Provider{lostStart{&fixtureProvider{}}, &fixtureProvider{disconnect: true}} {
-		c := reusableClient(t, p, 0)
+		mutable := struct {
+			Provider
+			sandbox.HeaderUpdater
+		}{p, &headerFixtureProvider{}}
+		c := reusableClient(t, mutable, 0)
 		for range 12 {
 			_, err := c.Run(t.Context(), Request{Sandbox: &fixtureRef, Input: []acp.ContentBlock{acp.TextBlock("test")}}, nil)
 			require.Error(t, err)

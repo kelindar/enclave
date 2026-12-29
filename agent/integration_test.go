@@ -122,6 +122,32 @@ func TestEditedContinuation(t *testing.T) {
 	}
 }
 
+func TestSessionReadyCannotRedirectPrompt(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	c := reusableClient(t, p, time.Minute)
+	req := Request{Input: []acp.ContentBlock{acp.TextBlock("current")}}
+	for range 2 {
+		var updates int
+		result, err := c.Run(t.Context(), req, func(e Event) error {
+			if e.Type == SessionReady {
+				e.Session.SessionID = "changed"
+			}
+			if e.Type == SessionUpdate {
+				updates++
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		var sent acp.PromptRequest
+		require.NoError(t, json.Unmarshal(<-p.prompt, &sent))
+		require.Equal(t, acp.SessionId("native"), sent.SessionId)
+		require.Equal(t, "native", result.Session.SessionID)
+		require.Equal(t, 1, updates)
+		req.Session = &result.Session
+	}
+	require.Equal(t, int32(1), p.opened.Load())
+}
+
 func TestConcurrentSessions(t *testing.T) {
 	p := newEinoFixtureProvider(true)
 	p.blockSession = "a"
@@ -199,6 +225,7 @@ func TestWorkerContract(t *testing.T) {
 	for _, caps := range []map[string]any{{}, {"major": 2, "turn_id": true}, {"major": 1}, {"major": 1, "turn_id": true, "tool_events": true}} {
 		p := newEinoFixtureProvider(true)
 		p.workerCaps = caps
+		p.serverMCP = make(chan json.RawMessage, 2)
 		c := reusableClient(t, p, 0)
 		req := Request{TurnID: "test", Input: []acp.ContentBlock{acp.TextBlock("test")}}
 		_, err := c.Run(t.Context(), req, nil)
@@ -209,6 +236,12 @@ func TestWorkerContract(t *testing.T) {
 		require.ErrorIs(t, err, sandbox.ErrUnsupported)
 		require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
 		require.Zero(t, p.prompts.Load())
+		req.Session = &SessionRef{Sandbox: fixtureRef, SessionID: "native"}
+		_, err = c.Run(t.Context(), req, nil)
+		require.ErrorIs(t, err, sandbox.ErrUnsupported)
+		require.Empty(t, p.serverMCP)
+		require.Zero(t, p.resumed.Load())
+		require.Zero(t, p.prompts.Load())
 	}
 	c := reusableClient(t, &fixtureProvider{}, 0)
 	for _, id := range []string{"bad\nheader", "unsupported"} {
@@ -216,6 +249,25 @@ func TestWorkerContract(t *testing.T) {
 		require.Equal(t, id, r.TurnID)
 		require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
 	}
+}
+
+func TestWarmWorkerContract(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	p.workerCaps = map[string]any{"major": 1, "turn_id": true}
+	c := reusableClient(t, p, time.Minute)
+	req := Request{TurnID: "first", Input: []acp.ContentBlock{acp.TextBlock("test")}}
+	first, err := c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	req.Session = &first.Session
+	req.TurnID = "warm"
+	_, err = c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	req.Settings.LocalTools = []string{"shell"}
+	_, err = c.Run(t.Context(), req, nil)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+	require.Equal(t, int32(1), p.opened.Load())
+	require.Equal(t, int32(2), p.prompts.Load())
 }
 
 func TestImmutableDeadlineAtDispatch(t *testing.T) {
