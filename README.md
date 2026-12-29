@@ -73,7 +73,7 @@ Use `nil` for `onEvent` to discard events. To resume a conversation later, persi
 
 `Run` keeps completed Eino turns in memory. Keep the messages immutable. For application-owned history, use `Turn` with `agent.Turn{ID: id, Input: blocks, History: history}`. Save the returned message delta once when `err == nil && result.Complete()`. After a restart call `enclave.Open(ctx, provider, saved.Sandbox)`, then `agent.Open(box, saved, config)`. Supply a non-nil transcript on the first resumed Eino turn. An empty slice explicitly selects an empty transcript.
 
-The [Noeti-style runner](examples/noeti/runner.go) shows how to persist session readiness, publish events and commit a completed message delta. After supplying explicit history, keep supplying it on every Eino turn. Enclave leaves that transcript with the application.
+The [chat runner example](examples/chatrunner/runner.go) shows how to persist session readiness, publish events and commit a completed message delta. After supplying explicit history, keep supplying it on every Eino turn. Enclave leaves that transcript with the application.
 
 ## Providers and examples
 

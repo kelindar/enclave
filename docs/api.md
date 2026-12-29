@@ -33,7 +33,7 @@ For a chat service, use the durable transcript as the authority. Bind the saved 
 
 ## Changes since the first revision of PR #1
 
-The [runner example](../examples/noeti/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials on `Config.Model.Auth`, server credentials on each entry of `Config.MCP`, and tool settings directly on `Config`. The default worker is `enclave-eino`. Set `Worker` to an argument vector to override it.
+The [runner example](../examples/chatrunner/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials on `Config.Model.Auth`, server credentials on each entry of `Config.MCP`, and tool settings directly on `Config`. The default worker is `enclave-eino`. Set `Worker` to an argument vector to override it.
 
 `agent.Event` carries all updates. Compare `event.Type` with `agent.SessionReady` when persisting identity. The other event values are `session.update`, `permission.requested`, `permission.resolved`, `turn.completed` and `turn.failed`. Read tool progress from `event.Tool`. Permission decisions still use the synchronous permission callback.
 

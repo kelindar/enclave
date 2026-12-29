@@ -2,7 +2,7 @@
 
 > This record uses internal adapter and worker names. See the [public SDK migration guide](api.md) for application code.
 
-Implement and verify a provider-independent Go client that can start and continue an Eino agent inside a remote sandbox using ACP. This work prepares Enclave for Noeti's remote agent runner and remains usable by other applications. The agreed [remote agent specification](remote-agents.md) defines the product contract. This brief specifies the implementation order, tasks, verification evidence, and release gates.
+Implement and verify a provider-independent Go client that can start and continue an Eino agent inside a remote sandbox using ACP. The agreed [remote agent specification](remote-agents.md) defines the product contract. This brief specifies the implementation order, tasks, verification evidence, and release gates.
 
 ## Scope and invariants
 
@@ -12,7 +12,7 @@ Implement and verify a provider-independent Go client that can start and continu
 - Keep Enclave stateless across application instances. A session reference consists of the existing `sandbox.SandboxRef` and the native ACP session ID. The caller persists references and creation recovery inputs, controls admission and authorization, and decides when to delete the sandbox.
 - Return provider and harness errors with the existing `sandbox.Error` classifications. Preserve known identities and partial output, distinguish confirmed execution outcomes from unknown outcomes, and never automatically repeat an ambiguous prompt or tool call.
 - Use expirable caller-issued credentials for configurable model, MCP and application endpoints. Reuse valid credentials, replace them before prompt dispatch when required, and keep management credentials outside the sandbox. Preserve an explicit distinction between in-sandbox authentication and externally injected credentials.
-- Keep attachment content and application authorization in the caller's MCP server. Noeti remains the source of authoritative conversation history and Blob ownership. Enclave carries ACP content and supports workspace file operations.
+- Keep attachment content and application authorization in the caller's MCP server. The application owns conversation history and attachment access. Enclave carries ACP content and supports workspace file operations.
 
 ### Expected use
 
@@ -316,13 +316,13 @@ Gate: a real Munito SSH process runs ACP messages over independent channels. No 
 - [ ] Verify permission request handling, output types, stop reasons, optional usage and ACP resume capabilities of the Eino worker. Document unsupported fields instead of assuming feature parity from the ACP handshake alone.
 - [ ] Demonstrate a preconfigured sandbox and an SDK-created sandbox with the same caller API. Use prepared images or caller-provided launch commands instead of requiring a full harness installer registry in V1.
 
-### 8.2 Noeti integration simulation
+### 8.2 Chat application integration test
 
-Implement one executable example or integration fixture in Enclave that acts as a minimal application consumer. The fixture owns session persistence, credential issuance and MCP authorization. It should use public APIs only so it is a useful handoff for Noeti's Remote Runner implementation.
+Implement one executable example or integration fixture in Enclave that acts as a minimal application consumer. The fixture owns session persistence, credential issuance and MCP authorization. It should use public APIs only so it is a useful handoff for applications implementing a remote runner.
 
 - [ ] Accept a text prompt. Supply model and MCP endpoint settings and bound, expiring test credentials. Assert the credentials used to manage the sandbox remain local.
 - [ ] Persist the `session.ready` reference and structured updates. End the first client. Start a new client and continue using the serialized reference. Prove caller-supplied history restores context by asking a follow-up that depends on the previous turn.
-- [ ] Give the agent an MCP resource link. The MCP fixture validates authorization and returns known attachment content. Verify the agent obtains and uses it without Enclave learning application Blob storage credentials. For image parity, verify a real harness and compatible model consume image content returned by MCP and derive the expected answer. If this path is unsupported, record it as a Noeti integration blocker instead of claiming image parity.
+- [ ] Give the agent an MCP resource link. The MCP fixture validates authorization and returns known attachment content. Verify the agent obtains and uses it without Enclave learning application Blob storage credentials. For image parity, verify a real harness and compatible model consume image content returned by MCP and derive the expected answer. If this path is unsupported, record it as an integration blocker instead of claiming image parity.
 - [ ] Have the harness create a small artifact in its workspace. Retrieve it with the existing `ReadFile` API, compare its exact bytes, and confirm the same file survives a supported session continuation.
 - [ ] Exercise a scoped callback endpoint if arbitrary outbound credentials are configured. Test allowed and denied requests, including expired credentials. MCP/model capability authorization stays with the fixture server.
 - [ ] Trigger cancellation and interrupted execution. Confirm that only native terminal evidence completes the caller's recorded turn, and the application receives enough metadata to avoid repeating unknown work.
@@ -393,16 +393,16 @@ Verify the live command actually selects the named test and does not report zero
 - [ ] Extend the README with the remote agent entry point, architecture boundary, prerequisites and environment variables, errors and supported providers. Clearly describe credential exposure and supported rotation behavior. Keep the existing sandbox examples working.
 - [ ] Update `docs/coverage.md` with the new process and agent operations, exact driver and harness versions, per-provider verified/unsupported capabilities, dated test evidence and known blockers. Update the bridge contract and fixture setup instructions if the Cloudflare bridge wire API changes.
 - [ ] Ensure existing example coverage checks and documentation for exported methods are satisfied. Build or run each new example against a fixture before relying on live setup.
-- [ ] Review the implementation against [the V1 specification](remote-agents.md) and the acceptance gates in this document. Inspect changes for unnecessary SDK surface, hard-coded Noeti concepts, duplicated adapters, credential leakage, API-breaking changes and accidental automatic prompt retry.
-- [ ] Run the full local and race suites after the final provider change. Complete required live qualification where the setup is available. Record any unsupported or unverified combination with a concrete reason and its impact on Noeti integration.
+- [ ] Review the implementation against [the V1 specification](remote-agents.md) and the acceptance gates in this document. Inspect changes for unnecessary SDK surface, application-specific assumptions, duplicated adapters, credential leakage, API-breaking changes and accidental automatic prompt retry.
+- [ ] Run the full local and race suites after the final provider change. Complete required live qualification where the setup is available. Record any unsupported or unverified combination with a concrete reason and its impact on application integration.
 
 ## Release evidence and handoff
 
-V1 is ready for the Noeti integration when at least one end-to-end ACP provider/harness combination proves the complete `Run` lifecycle, authenticated model and MCP calls with credential reuse/replacement, authoritative session continuation and cancellation. Full four-provider V1 coverage requires each provider to pass its mandatory live gates. A useful first integration can be delivered while a specific provider remains blocked, provided its unsupported combinations are documented and excluded from compatibility claims.
+V1 is ready for application integration when at least one end-to-end ACP provider/harness combination proves the complete `Run` lifecycle, authenticated model and MCP calls with credential reuse/replacement, authoritative session continuation and cancellation. Full four-provider V1 coverage requires each provider to pass its mandatory live gates. A useful first integration can be delivered while a specific provider remains blocked, provided its unsupported combinations are documented and excluded from compatibility claims.
 
-The final handoff must provide the public Go API, runnable example and configuration instructions, verified provider/harness matrix, existing and new test results, live resource cleanup results, and remaining provider limitations. In particular, call out whether Cloudflare can resume after stopped-container state loss, whether Munito's non-PTY SSH transport is supported with verified host identity, whether a requested external injection mechanism can rotate credentials, and whether the actual MCP image path preserves Noeti's current attachment experience.
+The final handoff must provide the public Go API, runnable example and configuration instructions, verified provider/harness matrix, existing and new test results, live resource cleanup results, and remaining provider limitations. In particular, call out whether Cloudflare can resume after stopped-container state loss, whether Munito's non-PTY SSH transport is supported with verified host identity, whether a requested external injection mechanism can rotate credentials, and whether the actual MCP image path preserves the application's current attachment experience.
 
-Noeti's subsequent integration is responsible for its `agent.Runner`, Chat-owned sandbox/session reference persistence, durable execution admission, model and MCP gateways, issuance/revocation policy, Blob access, and mapping remote events to its existing Response and Execution lifecycle. Use the Enclave integration example as the contract test for that follow-on work.
+The integrating application is responsible for its `agent.Runner`, Chat-owned sandbox/session reference persistence, durable execution admission, model and MCP gateways, issuance/revocation policy, Blob access, and mapping remote events to its existing Response and Execution lifecycle. Use the Enclave integration example as the contract test for that follow-on work.
 
 ## Deferred work
 

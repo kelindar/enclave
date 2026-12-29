@@ -4,7 +4,7 @@
 
 ## Goal
 
-Extend Enclave so an application can run a conversational agent on a remote sandbox through one Go client. Preserve remote code execution through the existing `sandbox.Provider` interface. Noeti is the initial integration consumer, but the contract is application-independent.
+Extend Enclave so an application can run a conversational agent on a remote sandbox through one Go client. Preserve remote code execution through the existing `sandbox.Provider` interface. The contract is application-independent.
 
 The application selects the provider and agent client, owns conversation history and authorization, and controls sandbox lifetime. Enclave connects the client to the provider, starts or recovers the sandbox-resident Eino agent, streams a turn, and returns its outcome.
 
@@ -111,15 +111,15 @@ type Token struct {
 - Credential sources and SDK-controlled credential values must not be serialized in session references, included in events, or exposed in printable errors. Emitted ACP data is copied before sanitization, and literal known tokens split across text chunks of the same type are redacted even when ordinary session updates interleave them. Bounded lookahead holds at most 32 updates in order while a possible token prefix remains unresolved. Permission requests and turn completion flush unmatched prefixes unchanged, as does the lookahead limit. Sanitization errors fail the turn. Agent-controlled output can encode, transform, or distribute secrets across independent fields and events; sanitization cannot enforce sandbox confidentiality. Use authenticated provider communications and HTTPS for remote application endpoints.
 - No mid-execution credential refresh service in V1. The caller selects tokens that are valid for the expected run duration. An expired MCP token may lead to an HTTP 401 or a harness-level authentication failure; propagate it when the harness exposes it. Never replay a potentially dispatched tool call or agent prompt solely because authentication failed.
 
-The Eino worker uses the caller's OpenAI-compatible model endpoint and Eino MCP adapter. Noeti's model gateway resolves the configured inference Connector and its upstream credentials. Its MCP gateway authorizes tool invocations and attachment access for the Chat and Execution. Enclave supplies connection configuration and transports. It does not implement application authorization or a model proxy.
+The Eino worker uses the caller's OpenAI-compatible model endpoint and Eino MCP adapter. The application's model gateway resolves the configured inference Connector and its upstream credentials. Its MCP gateway authorizes tool invocations and attachment access for the Chat and Execution. Enclave supplies connection configuration and transports. It does not implement application authorization or a model proxy.
 
 ## Attachments and files
 
-Use ACP content blocks for agent prompts and results, including resource links. The application can expose attachment resources through caller-configured MCP servers. For Noeti, the prompt contains authorized attachment references and the agent obtains their contents through Noeti's MCP interface, with Noeti enforcing access to its Blobs. Noeti retains authoritative attachment metadata and history. Resource links use the ACP `_meta` key `enclave.dev/mcp-server` to identify a configured MCP server by name. A sole configured server is the default. Ambiguous or unknown names fail without sending the URI. A selected server's error is returned without trying another server.
+Use ACP content blocks for agent prompts and results, including resource links. The application can expose attachment resources through caller-configured MCP servers. The prompt contains authorized attachment references. The agent retrieves the contents through MCP. The application enforces access and owns attachment metadata and history. Resource links use the ACP `_meta` key `enclave.dev/mcp-server` to identify a configured MCP server by name. A sole configured server is the default. Ambiguous or unknown names fail without sending the URI. A selected server's error is returned without trying another server.
 
 The V1 local tool security boundary is the provider sandbox. Shell commands start in the ACP session working directory and skills are found under its `skills` directory. Filesystem and shell tools can access other paths permitted to the sandbox process. A strict subdirectory boundary requires additional provider isolation.
 
-Keep the existing `ReadFile` and `WriteFile` methods available for general workspace setup, remote code execution, and retrieval of generated files. Noeti can introduce its own output-artifact handling independently. Verify that the Eino MCP adapter can consume MCP image resources before claiming parity with Noeti's current image attachment experience.
+Keep the existing `ReadFile` and `WriteFile` methods available for general workspace setup, remote code execution, and retrieval of generated files. The application decides how to store generated files. Verify that the Eino MCP adapter can consume MCP image resources before claiming parity with the application's current image attachment experience.
 
 ## Provider implementation and release gates
 
@@ -140,7 +140,7 @@ Start with Upstash and Sprites, then Cloudflare and Munito. Validate the Eino AC
 - Automated live credential renewal, custom external credential proxies and background agent-initiated callbacks beyond the configured authenticated outbound access.
 - Advanced coding-harness behavior and provider-specific worker installation.
 - Durable worker transcript storage. The caller passes canonical history on every turn.
-- New Noeti attachment output formats or introduction of a general artifact store.
+- New application-specific attachment output formats or introduction of a general artifact store.
 
 ## Acceptance criteria
 

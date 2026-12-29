@@ -13,7 +13,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/agent"
-	"github.com/kelindar/enclave/examples/noeti"
+	"github.com/kelindar/enclave/examples/chatrunner"
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
@@ -83,7 +83,7 @@ func (c *testChat) Commit(_ context.Context, id string, delta []*schema.Message)
 	return nil
 }
 
-func TestNoetiDisconnect(t *testing.T) {
+func TestChatRunnerDisconnect(t *testing.T) {
 	gateway := &conformance.EinoGateway{LocalTool: true}
 	handler := gateway.Handler()
 	server := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +107,7 @@ func TestNoetiDisconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	chat := &testChat{history: []*schema.Message{}}
-	first, err := noeti.Run(ctx, chat, c, "first", []acp.ContentBlock{acp.TextBlock("turn 1")}, chat.history)
+	first, err := chatrunner.Run(ctx, chat, c, "first", []acp.ContentBlock{acp.TextBlock("turn 1")}, chat.history)
 	require.Equal(t, first.Session, chat.ref)
 	require.Equal(t, first.Messages, chat.history)
 	require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestNoetiDisconnect(t *testing.T) {
 	require.Equal(t, int32(1), gateway.Calls.Load())
 	require.Equal(t, first.Session, c.Ref())
 	chat.ids = nil
-	result, err := noeti.Run(ctx, chat, c, "lost", []acp.ContentBlock{acp.TextBlock("turn 2")}, chat.history)
+	result, err := chatrunner.Run(ctx, chat, c, "lost", []acp.ContentBlock{acp.TextBlock("turn 2")}, chat.history)
 	require.Equal(t, []string{"first"}, chat.commits)
 	var failure *enclave.Error
 	require.ErrorAs(t, err, &failure)

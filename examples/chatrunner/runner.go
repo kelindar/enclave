@@ -1,6 +1,6 @@
-// Package noeti illustrates the boundary between a chat service and Enclave.
+// Package chatrunner illustrates the boundary between a chat service and Enclave.
 // The service serializes executions per chat and owns storage and credentials.
-package noeti
+package chatrunner
 
 import (
 	"context"
