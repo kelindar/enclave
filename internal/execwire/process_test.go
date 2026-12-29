@@ -1,0 +1,61 @@
+package execwire
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"testing"
+	"time"
+
+	sandbox "github.com/kelindar/enclave"
+	"github.com/stretchr/testify/require"
+)
+
+func TestProcessDuplex(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	input, writer := io.Pipe()
+	process := NewProcess(ctx, func() error { _ = input.Close(); return writer.Close() }, func(data []byte) error { _, err := writer.Write(data); return err }, writer.Close, func(stdout, stderr io.Writer) (sandbox.Result, error) {
+		if _, err := io.WriteString(stderr, "diagnostic"); err != nil {
+			return sandbox.Result{}, err
+		}
+		if _, err := io.Copy(stdout, input); err != nil {
+			return sandbox.Result{}, err
+		}
+		return sandbox.Result{ExitCode: new(7)}, nil
+	})
+	defer process.Close()
+	errout := make(chan []byte, 1)
+	go func() { data, _ := io.ReadAll(process.Stderr()); errout <- data }()
+	for _, size := range []int{10, 1<<20 + 39} {
+		data := bytes.Repeat([]byte{0, 255, 8, 10}, size)
+		write := make(chan error, 1)
+		go func() { _, err := process.Stdin().Write(data); write <- err }()
+		got := make([]byte, len(data))
+		_, err := io.ReadFull(process.Stdout(), got)
+		require.NoError(t, err)
+		require.NoError(t, <-write)
+		require.Equal(t, data, got)
+	}
+	require.NoError(t, process.Stdin().Close())
+	_, err := io.ReadAll(process.Stdout())
+	require.NoError(t, err)
+	require.Equal(t, []byte("diagnostic"), <-errout)
+	result, err := process.Wait()
+	require.NoError(t, err)
+	require.Equal(t, new(7), result.ExitCode)
+}
+
+func TestProcessCloseUnblocksOutput(t *testing.T) {
+	started := make(chan struct{})
+	process := NewProcess(t.Context(), func() error { return nil }, func([]byte) error { return nil }, func() error { return nil }, func(stdout, stderr io.Writer) (sandbox.Result, error) {
+		close(started)
+		_, err := stdout.Write([]byte("blocked"))
+		return sandbox.Result{}, err
+	})
+	<-started
+	require.NoError(t, process.Close())
+	result, err := process.Wait()
+	require.Error(t, err)
+	require.Nil(t, result.ExitCode)
+}

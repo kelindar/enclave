@@ -1,0 +1,4 @@
+/.env
+/enclave-agent-session.json
+
+/dist/

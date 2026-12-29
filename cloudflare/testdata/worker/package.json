@@ -1,0 +1,11 @@
+{
+  "name": "enclave-bridge-conformance",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/sandbox": "1.0.1"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.0"
+  }
+}
