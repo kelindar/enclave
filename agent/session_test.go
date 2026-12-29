@@ -1,69 +1,40 @@
-package agent
+package agent_test
 
 import (
-	"errors"
+	"context"
 	"testing"
-	"time"
 
-	"github.com/cloudwego/eino/schema"
-	sandbox "github.com/kelindar/enclave"
+	"github.com/kelindar/enclave"
+	"github.com/kelindar/enclave/agent"
+	driver "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
 )
 
-func TestSession(t *testing.T) {
-	p := &fixtureProvider{load: true}
-	client := reusableClient(t, p, 0)
-	s := client.NewSession(fixtureRef)
-	ctx := t.Context()
-	_, err := client.OpenSession(s.Ref())
-	require.ErrorIs(t, err, sandbox.ErrInvalid)
-	first, err := s.Run(ctx, Text("first"), func(e Event) error {
-		if e.Type == SessionReady {
-			require.Equal(t, *e.Session, s.Ref())
-			_, err := s.Run(ctx, Text("overlap"), nil)
-			require.ErrorIs(t, err, sandbox.ErrConflict)
-		}
-		return nil
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, s.Ref().SessionID)
-	next, err := s.Run(ctx, Text("next"), nil)
-	require.NoError(t, err)
-	require.Equal(t, first.Session, next.Session)
-	reopened, err := client.OpenSession(s.Ref())
-	require.NoError(t, err)
-	_, err = reopened.Run(ctx, Text("again"), nil)
-	require.NoError(t, err)
-	_, err = s.Run(ctx, Request{Sandbox: &fixtureRef}, nil)
-	require.ErrorIs(t, err, sandbox.ErrInvalid)
-	require.Zero(t, p.created.Load())
-	require.Equal(t, int32(3), p.prompts.Load())
-	require.Equal(t, int32(2), p.resumed.Load())
+type fixture struct {
+	driver.Driver
 }
 
-func TestSessionHistory(t *testing.T) {
-	p := newEinoFixtureProvider(true)
-	s := reusableClient(t, p, time.Minute).NewSession(fixtureRef)
-	for _, history := range []string{"original", "edited"} {
-		req := Text("continue")
-		req.History = []*schema.Message{{Role: schema.User, Content: history}}
-		_, err := s.Run(t.Context(), req, nil)
-		require.NoError(t, err)
-		require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
-	}
-	require.Equal(t, int32(1), p.opened.Load())
+func (fixture) Status(context.Context, enclave.Ref) (enclave.Status, error) {
+	return enclave.Status{State: enclave.Running}, nil
 }
 
-func TestSessionPersistence(t *testing.T) {
-	p := &fixtureProvider{}
-	s := reusableClient(t, p, 0).NewSession(fixtureRef)
-	_, err := s.Run(t.Context(), Text("first"), func(e Event) error {
-		if e.Type == SessionReady {
-			return errors.New("storage unavailable")
-		}
-		return nil
-	})
-	require.Error(t, err)
-	require.NotEmpty(t, s.Ref().SessionID)
-	require.Zero(t, p.prompts.Load())
+func TestOpen(t *testing.T) {
+	ref := enclave.Ref{Provider: "test", ID: "box"}
+	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil, nil), ref)
+	require.NoError(t, err)
+	s, err := agent.New(box, agent.Config{})
+	require.NoError(t, err)
+	require.Equal(t, ref, s.Ref().Sandbox)
+	require.NoError(t, s.Close())
+	_, err = agent.Open(box, s.Ref(), agent.Config{})
+	require.ErrorIs(t, err, enclave.ErrInvalid)
+	saved := agent.Ref{Sandbox: ref, SessionID: "chat"}
+	resumed, err := agent.Open(box, saved, agent.Config{})
+	require.NoError(t, err)
+	defer resumed.Close()
+	_, err = resumed.Run(t.Context(), "without history", nil)
+	require.ErrorIs(t, err, enclave.ErrInvalid)
+	saved.Sandbox.ID = "other"
+	_, err = agent.Open(box, saved, agent.Config{})
+	require.ErrorIs(t, err, enclave.ErrInvalid)
 }

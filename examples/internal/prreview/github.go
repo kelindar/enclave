@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strings"
 
-	sandbox "github.com/kelindar/enclave"
+	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/internal/httpwire"
 )
 
@@ -126,7 +126,7 @@ func (gh githubClient) request(ctx context.Context, method, path string, input i
 		Values: http.Header{"Accept": {"application/vnd.github+json"}, "X-Github-Api-Version": {"2026-03-10"}},
 	}
 	response, err := httpwire.Send(ctx, gh.client, method, httpwire.Route{Path: "https://api.github.com" + path}, input, headers, httpwire.ResponsePolicy{
-		Operation: "GitHub request", ReadFailureOutcome: sandbox.Rejected,
+		Operation: "GitHub request", ReadFailureOutcome: enclave.Rejected,
 		Rejection: func(_ *http.Request, resp *http.Response) error {
 			return fmt.Errorf("GitHub returned HTTP %d (request ID %q)", resp.StatusCode, resp.Header.Get("X-GitHub-Request-Id"))
 		},

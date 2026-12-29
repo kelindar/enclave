@@ -10,14 +10,15 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	sandbox "github.com/kelindar/enclave"
+	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/agent"
 	"github.com/kelindar/enclave/internal/conformance"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
 )
 
 type pipeProvider struct {
-	sandbox.Provider
+	sandbox.Driver
 	gateway *conformance.EinoGateway
 	starts  int
 }
@@ -73,12 +74,14 @@ func TestSDKWorkerDisconnectAfterTool(t *testing.T) {
 	t.Setenv("ENCLAVE_MODEL_NAME", "fixture")
 	t.Setenv("ENCLAVE_MODEL_EXTERNAL", "true")
 	p := &pipeProvider{gateway: gateway}
-	c, err := agent.New(p, agent.Config{Cwd: t.TempDir(), Launch: agent.EinoLaunch(sandbox.Command{Argv: []string{"worker"}}), ProcessIdleTimeout: time.Minute})
+	box, err := enclave.Open(t.Context(), sandbox.Configure(p, nil, nil), enclave.Ref{Provider: "local", ID: "test"})
+	require.NoError(t, err)
+	c, err := agent.New(box, agent.Config{Dir: t.TempDir(), IdleTimeout: time.Minute, Settings: agent.Settings{LocalTools: []string{"shell"}}, MCPServers: []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Type: "http", Name: "fixture", Url: server.URL + "/mcp"}}}}})
 	require.NoError(t, err)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	req := agent.Request{Sandbox: &sandbox.SandboxRef{Provider: "local", ID: "test"}, TurnID: "first", Input: []acp.ContentBlock{acp.TextBlock("turn 1")}, Settings: agent.EinoSettings{LocalTools: []string{"shell"}}, MCPServers: []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Type: "http", Name: "fixture", Url: server.URL + "/mcp"}}}}}
+	req := agent.Turn{ID: "first", Input: []acp.ContentBlock{acp.TextBlock("turn 1")}}
 	var ids, statuses []string
 	collect := func(event agent.Event) error {
 		ids = append(ids, event.TurnID)
@@ -87,18 +90,16 @@ func TestSDKWorkerDisconnectAfterTool(t *testing.T) {
 		}
 		return nil
 	}
-	first, err := c.Run(ctx, req, collect)
+	first, err := c.RunTurn(ctx, req, collect)
 	require.NoError(t, err)
 	require.True(t, first.Complete())
 	require.Equal(t, []string{"in_progress", "completed"}, statuses)
 	require.Equal(t, int32(1), gateway.Calls.Load())
-	req.Session = &first.Session
-	req.Sandbox = nil
-	req.History = first.Messages
-	req.TurnID = "lost"
+	require.Equal(t, first.Session, c.Ref())
+	req.ID = "lost"
 	req.Input = []acp.ContentBlock{acp.TextBlock("turn 2")}
 	ids = nil
-	result, err := c.Run(ctx, req, collect)
+	result, err := c.RunTurn(ctx, req, collect)
 	var failure *sandbox.Error
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, sandbox.Unknown, failure.Outcome)

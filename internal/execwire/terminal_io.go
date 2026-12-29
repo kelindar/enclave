@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/gorilla/websocket"
-	sandbox "github.com/kelindar/enclave"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 )
 
 // Terminal handles the I/O shared by provider PTYs. The adapters

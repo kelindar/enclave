@@ -1,5 +1,7 @@
 # Sandbox coverage and release gates
 
+> This record uses internal adapter and worker names. See the [public SDK migration guide](api.md) for application code.
+
 ## Sprites live qualification — 2026-12-29 UTC
 
 **Passed.** Five disposable Sprites were created. All five cleanup paths returned successfully. The two lifecycle checks verified command execution, binary file transfer and repeated deletion. Separate checks passed for bidirectional processes and live process reattachment.
@@ -9,8 +11,8 @@ The fifth Sprite ran the current Eino worker with sandbox-local HTTPS model and 
 The test uploaded a worker built from source and used internal fixture tokens. External credential isolation, Fly Connectors, caller-owned snapshots and production gateways remain unverified.
 
 ```sh
-ENCLAVE_LIVE=1 go test -count=1 -v ./sprites -run '^TestLive(Process|ProcessAttachment)?$'
-ENCLAVE_LIVE=1 go test -count=1 -v ./agent -run '^TestLiveEino$/^Sprites$'
+ENCLAVE_LIVE=1 go test -count=1 -v ./internal/sprites -run '^TestLive(Process|ProcessAttachment)?$'
+ENCLAVE_LIVE=1 go test -count=1 -v ./internal/agent -run '^TestLiveEino$/^Sprites$'
 ```
 
 ## Upstash integration gate
@@ -37,8 +39,8 @@ The local `dist/0.1.0-dev/SHA256SUMS` manifest records SHA-256 hashes for amd64 
 Use an isolated paid test account, no global header defaults and a [clean worker snapshot](agent-guide.md#prepare-a-worker-snapshot). Export `UPSTASH_BOX_API_KEY`, the matching regional `UPSTASH_BOX_BASE_URL` if needed and `ENCLAVE_UPSTASH_SNAPSHOT_ID`. Configure two dedicated HTTPS hosts on port 443 with no request logging. Forward both to the test's `127.0.0.1:18791`, preserving Host, authorization, turn headers, streaming and cancellation. Set `ENCLAVE_FIXTURE_HOST` and `ENCLAVE_PROBE_HOST` to their bare, distinct hostnames. The test generates disposable markers internally and checks the bearer before forwarding to deterministic model and MCP handlers. It never returns the bearer. The unrelated probe must receive none.
 
 ```sh
-ENCLAVE_LIVE=1 go test -count=1 -timeout 12m -v ./agent -run '^TestLiveUpstashSnapshot$'
-ENCLAVE_LIVE=1 ENCLAVE_TEST_LOST_RESTORE=1 go test -count=1 -v ./upstash -run '^TestLiveLostRestore$'
+ENCLAVE_LIVE=1 go test -count=1 -timeout 12m -v ./internal/agent -run '^TestLiveUpstashSnapshot$'
+ENCLAVE_LIVE=1 ENCLAVE_TEST_LOST_RESTORE=1 go test -count=1 -v ./internal/upstash -run '^TestLiveLostRestore$'
 ```
 
 Both tests are **unrun**. The first must show two restores with distinct credentials, warm and cold continuation, cancellation, simulated rejection, recreation, a lost tool result and verified deletion. The second intentionally drops one restore response and checks the recovered identity against a separate cleanup guard. Preserve the seed. Record actual region, worker hash, per-case evidence and cleanup. If an ID is missing, reconcile the logged fresh name in the same account before any further provisioning. Review gateway and provider logging separately. A simulated 401 does not prove real token expiry.
@@ -72,7 +74,7 @@ The SDK targets published provider interfaces reviewed in December 2026. The ini
 | Upstash | `WriteFile`, `ReadFile`, `WriteBase64File`, `ReadBase64File` | Unified streaming plus provider-specific buffered JSON file operations | Native multipart upload and raw download for the shared methods | Binary fixtures pass; live multipart acceptance pending |
 | Upstash | Git and browser tabs, screenshots, and debugger connection URLs | Provider-specific | Native APIs | Selected request fixtures; live pending |
 | Upstash | Reattach after a live-shell disconnect | Missing | Connection-owned live shell | Published SDK review |
-| Sprites | `ListCheckpoints`, `CreateCheckpoint`, `RestoreCheckpoint` | Provider-specific | Native checkpoint API | [Live walkthrough](../examples/sprites/demo_main.go) passed on 2026-12-12, including file contents after restore |
+| Sprites | `ListCheckpoints`, `CreateCheckpoint`, `RestoreCheckpoint` | Provider-specific | Native checkpoint API | [Live walkthrough](../internal/qualification/sprites/demo_main.go) passed on 2026-12-12, including file contents after restore |
 | Sprites | `GetCheckpoint` | Provider-specific | Native checkpoint API | Live pending |
 | Sprites | `ListSessions`, `KillSession` | Provider-specific | Native exec session API | Live pending |
 | Sprites | `ListSprites` | Provider-specific | Official Go SDK through an adapter-owned HTTP client copy | Pagination and transport fixture; live pending |
@@ -100,7 +102,7 @@ The deterministic local ACP tests cover session readiness, resume/load and histo
 
 Warm process reuse is covered by local ACP fixtures across completed turns, credential changes, credential expiry, disconnect, cancellation, failed prompts, idle timeout, deletion and client shutdown. Regression fixtures verify immediate disconnect eviction, shutdown overlap, sandbox-wide replacement ordering and active sibling rejection. Confirmed nonzero exits permit replacement; unknown exit, missing exit code, disconnection, prior eviction and shutdown timeout prevent header updates and additional prompts across retries. Late confirmed exit clears the outstanding retirement record. Cloudflare raw-process, terminal and attach upgrades share handshake classification, including 409 state and stale responses. Redaction tests exercise interleaved text fragments, unmatched prefixes and permission boundaries. The fixture asserts a second unchanged turn opens no process, performs no ACP initialization or native session reload, and receives independent turn events. The opt-in live agent fixture now includes a warm turn before its fresh-client and credential-rotation check. Live reuse and provider-specific latency improvements remain unverified. The runnable agent demo loop was verified locally with four turns, including warm reuse, credential rotation, cancellation, durable reference persistence and deletion. The shared raw process demo passed against a real local subprocess.
 
-The Upstash live external-header check uses a caller-selected HTTPS echo endpoint (`ENCLAVE_HEADER_ECHO_URL`) and a disposable marker, with no real connector credentials. Run it with `ENCLAVE_LIVE=1 go test ./upstash -run '^TestLiveAttachedHeaders$' -v`. The Sprites raw attachment check is `ENCLAVE_LIVE=1 go test ./sprites -run '^TestLiveProcessAttachment$' -v`.
+The Upstash live external-header check uses a caller-selected HTTPS echo endpoint (`ENCLAVE_HEADER_ECHO_URL`) and a disposable marker, with no real connector credentials. Run it with `ENCLAVE_LIVE=1 go test ./internal/upstash -run '^TestLiveAttachedHeaders$' -v`. The Sprites raw attachment check is `ENCLAVE_LIVE=1 go test ./internal/sprites -run '^TestLiveProcessAttachment$' -v`.
 
 ### Eino worker migration evidence
 
@@ -120,7 +122,7 @@ The local tool security boundary is the provider sandbox. Filesystem and shell o
 
 The example persistence regression now exercises a cancelled turn with an unresolved tool call, reloads the saved session, dispatches a subsequent turn with valid canonical history, and verifies that the interrupted messages remain in the session file. Additional tests cover completed tool groups, truncated and failed turns, and recovery of legacy files with a trailing unresolved group. The full ordinary and race-enabled Go suites and Go vet passed.
 
-A subsequent one-off live CLI verification used disposable Upstash and Sprites sandboxes with the fixture worker and authenticated HTTPS model/MCP gateway installed first. On each provider, the actual `examples/agent` binary completed two turns with one worker launch, cancelled a blocked MCP tool call with its unfinished group retained in `Interrupted`, reloaded the session file in a new invocation with rotated credentials and completed a third turn with a second worker launch. The canonical history contained 8 messages after cancellation and 12 after continuation. The demo `-delete` command succeeded and removed the local session file. Both providers passed. Production gateway credentials were unavailable.
+A subsequent one-off live CLI verification used disposable Upstash and Sprites sandboxes with the fixture worker and authenticated HTTPS model/MCP gateway installed first. On each provider, the actual `internal/qualification/agent` binary completed two turns with one worker launch, cancelled a blocked MCP tool call with its unfinished group retained in `Interrupted`, reloaded the session file in a new invocation with rotated credentials and completed a third turn with a second worker launch. The canonical history contained 8 messages after cancellation and 12 after continuation. The demo `-delete` command succeeded and removed the local session file. Both providers passed. Production gateway credentials were unavailable.
 
 ### Live Eino qualification — 2026-12-24 UTC
 
@@ -135,9 +137,9 @@ A subsequent one-off live CLI verification used disposable Upstash and Sprites s
 
 Sprites initially timed out in test setup because its initial paused state wakes on command execution. The corrected lazy-wake setup passed. All created test sandboxes were cleaned up. The shared raw duplex checks also passed on both Upstash and Sprites. These are single-run fixture timings, so they establish warm process reuse and demonstrate its startup benefit for the tested environments. They do not measure real inference latency or provider-wide performance distributions. Production model/MCP gateway and Noeti parity qualification remain pending.
 
-Export the provider environment variables and run `ENCLAVE_LIVE=1 go test ./agent -run '^TestLiveEino$' -v`. The test builds and transfers its own fixture binaries; no external model account or MCP service is required.
+Export the provider environment variables and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v`. The test builds and transfers its own fixture binaries; no external model account or MCP service is required.
 
-Run the individual raw provider checks with `ENCLAVE_LIVE=1 go test ./upstash ./sprites ./cloudflare ./munito -run '^TestLiveProcess$' -v`. Run remote fixture tests with `ENCLAVE_LIVE=1 go test ./agent -run '^TestLiveEino$' -v`; only configured providers are provisioned. For actual inference and MCP, configure the `ENCLAVE_AGENT_*` settings in `.env.example` as exported variables and run `ENCLAVE_LIVE=1 go test ./agent -run '^TestLiveGateway$' -v`. The latter requires an installed Eino ACP worker, a reachable model and MCP endpoint, expiring tokens, a read-only prompt and expected result. No real model/MCP credentials were available for the current qualification run. Noeti image-resource parity remains unverified.
+Run the individual raw provider checks with `ENCLAVE_LIVE=1 go test ./internal/upstash ./internal/sprites ./internal/cloudflare ./internal/munito -run '^TestLiveProcess$' -v`. Run remote fixture tests with `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v`; only configured providers are provisioned. For actual inference and MCP, configure the `ENCLAVE_AGENT_*` settings in `.env.example` as exported variables and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveGateway$' -v`. The latter requires an installed Eino ACP worker, a reachable model and MCP endpoint, expiring tokens, a read-only prompt and expected result. No real model/MCP credentials were available for the current qualification run. Noeti image-resource parity remains unverified.
 
 ## Recovery guarantees
 
@@ -165,7 +167,7 @@ Go 1.26.4 on darwin/arm64 passed uncached ordinary and race-enabled tests, `go v
 No sandboxes were created or needed cleanup. All four TestLiveEino children skipped, so the parent pass supplies no live evidence. Re-run with dedicated credentials exported and review individual results before marking [step 5](release-plan.md#5-qualify-the-release-candidate) complete.
 
 ```sh
-ENCLAVE_LIVE=1 go test -count=1 -v ./sprites ./upstash ./cloudflare ./munito ./agent -run '^TestLive(Core|Process|Bridge|Lifecycle|Eino|Gateway)?$'
+ENCLAVE_LIVE=1 go test -count=1 -v ./internal/sprites ./internal/upstash ./internal/cloudflare ./internal/munito ./internal/agent -run '^TestLive(Core|Process|Bridge|Lifecycle|Eino|Gateway)?$'
 ```
 
 ## Verification gates

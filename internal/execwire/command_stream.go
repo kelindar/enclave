@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 
-	sandbox "github.com/kelindar/enclave"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 )
 
 // Capture retains at most 1 MiB and discards excess output without interrupting

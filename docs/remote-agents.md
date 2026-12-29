@@ -1,5 +1,7 @@
 # Remote agent execution (V1 specification)
 
+> This record uses internal adapter and worker names. See the [public SDK migration guide](api.md) for application code.
+
 ## Goal
 
 Extend Enclave so an application can run a conversational agent on a remote sandbox through one Go client. Preserve remote code execution through the existing `sandbox.Provider` interface. Noeti is the initial integration consumer, but the contract is application-independent.

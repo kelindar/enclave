@@ -5,7 +5,7 @@ import (
 	"io"
 	"sync"
 
-	sandbox "github.com/kelindar/enclave"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 )
 
 // Process adapts a framed command connection to independent standard streams.

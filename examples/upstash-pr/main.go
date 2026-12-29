@@ -1,28 +1,23 @@
 package main
 
 import (
-	"context"
-
-	sandbox "github.com/kelindar/enclave"
-	"github.com/kelindar/enclave/examples/internal/demo"
 	"github.com/kelindar/enclave/examples/internal/prreview"
+	"github.com/kelindar/enclave/internal/demoenv"
 	"github.com/kelindar/enclave/upstash"
 )
 
 func main() {
 	prreview.Main("upstash-pr", func(env demo.Env) prreview.Sandbox {
-		client := demo.ValueOrExit(demo.Upstash(env))
-		name := demo.Name()
+		config := upstash.Config{
+			APIKey:         env.Get("UPSTASH_BOX_API_KEY"),
+			BaseURL:        env.Get("UPSTASH_BOX_BASE_URL"),
+			Runtime:        "golang",
+			AllowedDomains: prreview.GoModuleHosts(),
+		}
 		return prreview.Sandbox{
-			Provider:      client,
-			RecoveryInput: name,
+			Provider:      config.Provider(),
+			RecoveryInput: demo.Name(),
 			Workspace:     "/workspace/home",
-			Create: func(ctx context.Context) (sandbox.SandboxRef, error) {
-				return client.CreateWithOptions(ctx, upstash.CreateOptions{
-					Name: name, Runtime: "golang",
-					NetworkPolicy: &upstash.NetworkPolicy{Mode: "custom", AllowedDomains: prreview.GoModuleHosts()},
-				})
-			},
 		}
 	}, "UPSTASH_BOX_API_KEY")
 }

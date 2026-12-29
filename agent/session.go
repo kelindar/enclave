@@ -1,82 +1,127 @@
+// Package agent runs a conversation in an existing Enclave workspace.
 package agent
 
 import (
+	"cmp"
 	"context"
-	"sync"
+	"time"
 
+	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
-	sandbox "github.com/kelindar/enclave"
+	"github.com/kelindar/enclave"
+	runner "github.com/kelindar/enclave/internal/agent"
+	driver "github.com/kelindar/enclave/internal/driver"
 )
 
-// Session tracks a single conversation on a shared Client. Close the Client
-// at shutdown. The application owns the transcript and supplies Eino history
-// on every turn, including after reopening a session.
+// Config describes an installed worker. The default is enclave-eino in /tmp.
+// Keep maps, slices and credential sources stable while the session is open.
+// Credential sources are consulted on each turn.
+type Config struct {
+	Dir    string
+	Worker enclave.Command
+	// ACP selects a generic ACP executable instead of the Eino protocol extensions.
+	ACP                  bool
+	Model                Model
+	Settings             Settings
+	MCPServers           []MCPServer
+	Outbound             []Credential
+	Permission           func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
+	IdleTimeout          time.Duration
+	MinimumTokenValidity time.Duration
+}
+
+// Turn carries structured prompt content and optional authoritative history.
+// A non-nil History replaces the local transcript for this turn.
+type Turn struct {
+	ID      string
+	Input   []acp.ContentBlock
+	History []*schema.Message
+}
+
+// Session owns its worker connection. Use one session at a time per sandbox
+// when using sandbox-wide outbound credentials. Close it after the last turn.
 type Session struct {
-	client  *Client
-	mu      sync.Mutex
-	ref     SessionRef
-	running bool
+	client  *runner.Client
+	session *runner.Session
+	config  Config
 }
 
-// NewSession starts a conversation in an existing sandbox on the first Run.
-func (c *Client) NewSession(box sandbox.SandboxRef) *Session {
-	return &Session{client: c, ref: SessionRef{Sandbox: box}}
+// New starts a conversation on its first turn.
+func New(box *enclave.Sandbox, c Config) (*Session, error) {
+	return connect(box, c, nil)
 }
 
-// OpenSession binds a saved reference. The first Run resumes it remotely.
-func (c *Client) OpenSession(ref SessionRef) (*Session, error) {
-	if ref.SessionID == "" || ref.Sandbox.ID == "" {
-		return nil, failure("open session", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+// Open resumes a saved conversation on its next turn. For Eino supply the
+// saved transcript in the first RunTurn, even when the worker is warm.
+func Open(box *enclave.Sandbox, ref Ref, c Config) (*Session, error) {
+	if box == nil || ref.SessionID == "" || ref.Sandbox != box.Ref() {
+		return nil, enclave.ErrInvalid
 	}
-	return &Session{client: c, ref: ref}, nil
+	return connect(box, c, &ref)
 }
 
-// Ref returns the current reference. SessionID is empty until SessionReady.
-func (s *Session) Ref() SessionRef {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ref
-}
-
-// Text builds a single text prompt. Set other Request fields as needed.
-func Text(prompt string) Request {
-	return Request{Input: []acp.ContentBlock{acp.TextBlock(prompt)}}
-}
-
-// Run targets this session. Leave Request.Create, Sandbox and Session unset.
-// Persist SessionReady before returning from emit. As with Client.Run, never
-// replay an uncertain turn. Overlapping calls fail without dispatch.
-func (s *Session) Run(ctx context.Context, req Request, emit EventHandler) (Result, error) {
-	if req.Session != nil || req.Sandbox != nil || req.Create != (sandbox.CreateOptions{}) {
-		return Result{}, failure("override session target", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+func connect(box *enclave.Sandbox, c Config, ref *Ref) (*Session, error) {
+	if box == nil || box.Ref().ID == "" {
+		return nil, enclave.ErrInvalid
 	}
-	s.mu.Lock()
-	if s.running {
-		s.mu.Unlock()
-		return Result{}, failure("run busy session", sandbox.ErrConflict, sandbox.NotDispatched, nil)
+	p := driver.ProviderOf(box)
+	dir := cmp.Or(c.Dir, "/tmp")
+	cmd := c.Worker
+	if cmd.Argv == nil && !c.ACP {
+		cmd.Argv = []string{"enclave-eino"}
 	}
-	s.running = true
-	ref := s.ref
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.running = false
-		s.mu.Unlock()
-	}()
-	if ref.SessionID == "" {
-		req.Sandbox = &ref.Sandbox
-	} else {
-		req.Session = &ref
+	cmd.Dir = cmp.Or(cmd.Dir, dir)
+	if err := driver.ValidateCommand(cmd); err != nil {
+		return nil, err
 	}
-	return s.client.Run(ctx, req, func(event Event) error {
-		if event.Type == SessionReady {
-			s.mu.Lock()
-			s.ref = *event.Session
-			s.mu.Unlock()
+	launch := runner.EinoLaunch(cmd)
+	if c.ACP {
+		if c.Model != (Model{}) || c.Settings.Instructions != "" || c.Settings.MaxSteps != 0 || c.Settings.Temperature != nil || len(c.Settings.LocalTools) > 0 {
+			return nil, enclave.ErrUnsupported
 		}
-		if emit != nil {
-			return emit(event)
-		}
-		return nil
+		launch = runner.Launch{Start: func(context.Context, driver.Provider, enclave.Ref, runner.ModelConfig, runner.Token) (enclave.Command, error) {
+			return cmd, nil
+		}}
+	}
+	client, err := runner.New(p, runner.Config{
+		Cwd: dir, Launch: launch,
+		MinimumTokenValidity: c.MinimumTokenValidity,
+		ProcessIdleTimeout:   c.IdleTimeout,
 	})
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{client: client, config: c}
+	if ref == nil {
+		s.session = client.NewSession(box.Ref())
+	} else {
+		s.session, err = client.OpenSession(*ref)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
+
+// Ref includes the session ID once SessionReady has been emitted.
+func (s *Session) Ref() Ref { return s.session.Ref() }
+
+// Run sends a text prompt. A nil callback discards events.
+func (s *Session) Run(ctx context.Context, prompt string, emit func(Event) error) (Result, error) {
+	return s.RunTurn(ctx, Turn{Input: []acp.ContentBlock{acp.TextBlock(prompt)}}, emit)
+}
+
+// RunTurn accepts ACP content, including attachments. Persist SessionReady
+// synchronously before returning from emit. Cancel via ctx. Do not replay
+// uncertain outcomes. Keep input and returned messages immutable while in use.
+func (s *Session) RunTurn(ctx context.Context, t Turn, emit func(Event) error) (Result, error) {
+	c := s.config
+	return s.session.Run(ctx, runner.Request{
+		TurnID: t.ID, Input: t.Input, History: t.History,
+		Settings: c.Settings, Model: c.Model, MCPServers: c.MCPServers,
+		Outbound: c.Outbound, Permission: c.Permission,
+	}, emit)
+}
+
+// Close releases local worker resources. The remote sandbox survives.
+func (s *Session) Close() error { return s.client.Close() }

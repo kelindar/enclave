@@ -1,5 +1,7 @@
 # Enclave remote agents V1 execution plan
 
+> This record uses internal adapter and worker names. See the [public SDK migration guide](api.md) for application code.
+
 Implement and verify a provider-independent Go client that can start and continue an Eino agent inside a remote sandbox using ACP. This work prepares Enclave for Noeti's remote agent runner and remains usable by other applications. The agreed [remote agent specification](remote-agents.md) defines the product contract. This brief specifies the implementation order, tasks, verification evidence, and release gates.
 
 ## Scope and invariants
@@ -362,17 +364,17 @@ Run from the module root, unless the command explicitly targets the Worker direc
 rtk go test -count=1 ./...
 rtk go test -race ./...
 rtk go vet ./...
-rtk go test ./agent/... -count=1
-rtk go test ./upstash ./sprites ./cloudflare ./munito -count=1
+rtk go test ./internal/agent/... -count=1
+rtk go test ./internal/upstash ./internal/sprites ./internal/cloudflare ./internal/munito -count=1
 ```
 
 Add new tests under the relevant packages and give the shared agent live test a clear `TestLiveEino` entry point with provider subtests. Reuse `internal/conformance.RequireLive` and cleanup helpers. Example live commands, once the test entry point exists:
 
 ```sh
-ENCLAVE_LIVE=1 rtk go test ./agent -run '^TestLiveEino/Upstash$' -v -count=1
-ENCLAVE_LIVE=1 rtk go test ./agent -run '^TestLiveEino/Sprites$' -v -count=1
-ENCLAVE_LIVE=1 rtk go test ./agent -run '^TestLiveEino/Cloudflare$' -v -count=1
-ENCLAVE_LIVE=1 rtk go test ./agent -run '^TestLiveEino/Munito$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Upstash$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Sprites$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Cloudflare$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Munito$' -v -count=1
 ```
 
 Verify the live command actually selects the named test and does not report zero tests or a skipped case as a pass. Use a separate explicit invocation for real harness/model tests that may accrue inference charges. Run the Cloudflare Worker `npx wrangler deploy --dry-run --containers-rollout none` inside its fixture directory before any live Worker verification.

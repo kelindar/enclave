@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"testing"
 
-	sandbox "github.com/kelindar/enclave"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 )
 
 func TestRouteValidation(t *testing.T) {
