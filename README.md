@@ -48,30 +48,28 @@ func run() (err error) {
     log.Printf("Sprite recovery name %s", name)
     ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
     defer cancel()
-    ref, err := client.Create(ctx, sandbox.CreateOptions{RequestID: name})
+    box, err := sandbox.New(ctx, client, sandbox.CreateOptions{RequestID: name})
     if err != nil {
         return err
     }
     defer func() {
         cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
         defer stop()
-        err = errors.Join(err, client.Delete(cleanup, ref))
+        err = errors.Join(err, box.Delete(cleanup))
     }()
 
-    result, err := client.Exec(ctx, ref, sandbox.Command{Argv: []string{"uname", "-sr"}})
+    out, err := box.Run(ctx, "uname -sr")
     if err != nil {
         return err
     }
-    if result.ExitCode == nil {
-        return errors.New("command exit status unknown")
-    }
-    if *result.ExitCode != 0 {
-        return fmt.Errorf("uname exited with %d", *result.ExitCode)
-    }
-    fmt.Print(string(result.Stdout))
+    fmt.Print(string(out))
     return nil
 }
 ```
+
+Save `box.Ref()` to reconnect with `sandbox.Open(ctx, client, ref)`. Opening checks status and leaves stopped workspaces stopped. The handle owns no local resources. Use `Delete` only when you intend to destroy the workspace. A failed creation can return a partial reference for recovery. Reconcile an uncertain outcome before retrying or deleting.
+
+`box.Run` and `box.Stream` execute trusted scripts through `sh -c`. Both report nonzero and unknown exit status as errors. Run returns captured stdout and reports truncation with `io.ErrShortBuffer`. Pass untrusted arguments separately with `box.Exec(ctx, sandbox.Command{Argv: args})`. Use `box.Read(ctx, path)` and `box.Write(ctx, path, data)` for small files.
 
 ## Providers and examples
 
@@ -119,12 +117,11 @@ func review(ctx context.Context, provider agent.Provider, ref sandbox.SandboxRef
     }
     defer client.Close()
 
-    return client.Run(ctx, agent.Request{
-        Sandbox: &ref,
-        Model:   model,
-        Input:   []acp.ContentBlock{acp.TextBlock("Explain this project")},
-        Settings: agent.EinoSettings{LocalTools: []string{"filesystem"}},
-    }, func(event agent.Event) error {
+    session := client.NewSession(ref)
+    req := agent.Text("Explain this project")
+    req.Model = model
+    req.Settings.LocalTools = []string{"filesystem"}
+    return session.Run(ctx, req, func(event agent.Event) error {
         if event.Type == agent.SessionReady {
             return persistSession(*event.Session)
         }
@@ -133,10 +130,12 @@ func review(ctx context.Context, provider agent.Provider, ref sandbox.SandboxRef
 }
 ```
 
-Import `github.com/kelindar/enclave/agent` and `acp "github.com/coder/acp-go-sdk"`. The sandbox sets the filesystem boundary. Tools can access paths outside the working directory.
+Import `github.com/kelindar/enclave/agent`. The sandbox sets the filesystem boundary. Tools can access paths outside the working directory.
 
-- **Create** by omitting both `Sandbox` and `Session` and supplying `Create` options. If setup fails before `SessionReady`, check `result.Session.Sandbox` for a billable resource. Save any known reference for recovery or cleanup. For a confirmed disposable creation, use a fresh bounded cleanup context with `client.DeleteSandbox(cleanup, result.Session.Sandbox)` even if worker setup failed. Reconcile an unknown creation before deleting anything.
-- **Continue** with `Session: &result.Session` and omit both `Sandbox` and `Create`. Send your full history every turn. When `err == nil && result.Complete()`, append the returned messages (including the user input) once and call `agent.ValidateHistory` on the combined transcript before saving it. Cancelled and truncated turns can return a nil error. Keep their messages separate.
+For a long-lived chat, keep the client and session across turns. Call `session.Run` again with fresh input and the complete Eino history in `req.History`. After restart, use `session, err := client.OpenSession(savedRef)`. The next turn resumes the session. For ACP attachments set `req.Input` directly. Keep using `client.Run` for combined provisioning and execution.
+
+- **Create** with `client.Run` by omitting both `Sandbox` and `Session` and supplying `Create` options. If setup fails before `SessionReady`, check `result.Session.Sandbox` for a billable resource. Save any known reference for recovery or cleanup. For a confirmed disposable creation, use a fresh bounded cleanup context with `client.DeleteSandbox(cleanup, result.Session.Sandbox)` even if worker setup failed. Reconcile an unknown creation before deleting anything.
+- **Continue** a raw `client.Run` request with `Session: &result.Session` and omit both `Sandbox` and `Create`. Send your full history every turn. When `err == nil && result.Complete()`, append the returned messages (including the user input) once and call `agent.ValidateHistory` on the combined transcript before saving it. Cancelled and truncated turns can return a nil error. Keep their messages separate.
 - **Cancel** with `client.Cancel(ctx, session)` inside callbacks. Use `CancelAndWait` outside callbacks when confirmation is required.
 - **Close** releases idle workers. `client.DeleteSandbox(ctx, ref)` destroys all sessions and files in the sandbox, including a sandbox you supplied.
 
