@@ -51,9 +51,9 @@ func run(ctx context.Context) (err error) {
 }
 ```
 
-`Run` uses `sh -c` for trusted scripts. It returns stdout and reports nonzero or missing exit status and truncated stdout as errors. Use `box.Exec(ctx, enclave.Command{Argv: args})` for untrusted arguments, environment variables, a working directory or detailed exit status. `Stream` takes the same command and separate stdout and stderr writers. For both, inspect `Result.ExitCode` even on success. A nil code means the status is unknown. Captured output is limited to 1 MiB per stream.
+`Run` uses `sh -c` for trusted scripts. It returns stdout and reports nonzero or missing exit status and truncated stdout as errors. Use `box.Exec(ctx, enclave.Command{Argv: args})` for untrusted arguments, environment variables, a working directory or detailed exit status. Set `Command.Stdout` or `Command.Stderr` to stream output. The other stream is discarded unless you also set its writer. With neither set, `Exec` captures both. Inspect `Result.ExitCode` even on success. A nil code means the status is unknown. Captured output is limited to 1 MiB per stream.
 
-Use `Read` and `Write` for small files, or `Download` and `Upload` to stream them. Partial transfers are possible. `Start` opens a process. Drain stdout and stderr concurrently, close stdin for EOF, wait and close the process. `Terminal` opens a PTY where supported.
+Use `Read` and `Write` for small files, or `box.File(path).Read(ctx, dst)` and `box.File(path).Write(ctx, src)` to stream them. Partial transfers are possible. `Start` opens a process. Drain stdout and stderr concurrently, close stdin for EOF, wait and close the process. `Terminal` returns the same process type with merged output on `Stdout`. Read through EOF before calling `Wait`. Closing terminal stdin disconnects the PTY.
 
 ## Run an agent
 
@@ -71,7 +71,9 @@ result, err := session.Run(ctx, "Explain this project", onEvent)
 
 Use `nil` for `onEvent` to discard events. To resume a conversation later, persist the reference synchronously at `agent.SessionReady` before the prompt is dispatched. Return an error from the callback to prevent dispatch. Cancel via the turn context. Closing a session releases its worker connection and leaves the sandbox intact.
 
-`Run` keeps completed Eino turns in memory. Keep the messages immutable. For application-owned history, use `RunTurn` with `agent.Turn{ID: id, Input: blocks, History: history}`. Save the returned message delta once when `err == nil && result.Complete()`. After a restart call `enclave.Open(ctx, provider, saved.Sandbox)`, then `agent.Open(box, saved, config)`. Supply a non-nil transcript on the first resumed Eino turn. An empty slice explicitly selects an empty transcript.
+`Run` keeps completed Eino turns in memory. Keep the messages immutable. For application-owned history, use `Turn` with `agent.Turn{ID: id, Input: blocks, History: history}`. Save the returned message delta once when `err == nil && result.Complete()`. After a restart call `enclave.Open(ctx, provider, saved.Sandbox)`, then `agent.Open(box, saved, config)`. Supply a non-nil transcript on the first resumed Eino turn. An empty slice explicitly selects an empty transcript.
+
+The [Noeti-style runner](examples/noeti/runner.go) shows how to persist session readiness, publish events and commit a completed message delta. After supplying explicit history, keep supplying it on every Eino turn. Enclave leaves that transcript with the application.
 
 ## Providers and examples
 
@@ -88,9 +90,9 @@ Cloudflare requires a [deployed bridge](docs/cloudflare-bridge.md). See also [Go
 
 ## Recovery
 
-For durable provisioning, save a fresh name and account information before calling `enclave.Create(ctx, provider, name)`. The adapters use the name as a Sprite name, an Upstash box name, a Cloudflare ID or a Munito idempotency key. Check the provider account after uncertain creation. A non-nil box returned with an error may contain only a partial reference. Never reuse a Sprite name. Save `box.Ref()` after successful creation and reconnect with `enclave.Open`. Some providers return a pending sandbox. Check `box.Status(ctx)` before sending work.
+For durable provisioning, save a fresh name and account information before calling `enclave.New(ctx, provider, name)`. The adapters use the name as a Sprite name, an Upstash box name, a Cloudflare ID or a Munito idempotency key. Check the provider account after uncertain creation. A non-nil box returned with an error may contain only a partial reference. Never reuse a Sprite name. Save `box.Ref()` after successful creation and reconnect with `enclave.Open`. Some providers return a pending sandbox. Check `box.Status(ctx)` before sending work.
 
-Inspect `*enclave.Error` with `errors.As`. An `Unknown` outcome means the remote operation may have happened. Reconcile it before retrying. Never replay uncertain prompts automatically. Coordinate deletion with all active users of the sandbox.
+Inspect `*enclave.Error` with `errors.As`. Use `Category()` for the failure reason. An `"unknown"` outcome means the remote operation may have happened. Reconcile it before retrying. Never replay uncertain prompts automatically. Coordinate deletion with all active users of the sandbox.
 
 ## Verification
 

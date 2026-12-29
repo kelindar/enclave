@@ -122,7 +122,7 @@ func stageSource(ctx context.Context, client *enclave.Sandbox, source openSource
 		return false, err
 	}
 	defer body.Close()
-	if err := client.Upload(ctx, archive, body); err != nil {
+	if err := client.File(archive).Write(ctx, body); err != nil {
 		return false, fmt.Errorf("upload source archive: %w", err)
 	}
 	setup, err := client.Exec(ctx, enclave.Command{Argv: []string{
@@ -148,7 +148,9 @@ func testSource(ctx context.Context, box Sandbox, client *enclave.Sandbox, sourc
 		Env: map[string]string{"GOPROXY": proxy, "GOWORK": "off"},
 	}
 	cmd.Argv = []string{"go", "test", "-count=1", "-timeout=2m", "-coverprofile=" + profile, "./..."}
-	tests, err := client.Stream(ctx, cmd, os.Stdout, os.Stderr)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	tests, err := client.Exec(ctx, cmd)
+	cmd.Stdout, cmd.Stderr = nil, nil
 	if err != nil {
 		return report{}, fmt.Errorf("run Go tests: %w", err)
 	}

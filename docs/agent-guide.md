@@ -9,7 +9,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o enclave-eino ./cmd/enclave-ein
 # For ARM64 sandboxes, use GOARCH=arm64.
 ```
 
-Set `agent.Config.IdleTimeout` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, set `ACP: true` and supply `Worker: enclave.Command{Argv: args}`. Eino settings and model injection apply only to Eino workers.
+Set `agent.Config.IdleTimeout` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, set `ACP: true` and supply `Worker: args`. Eino settings and model injection apply only to Eino workers.
 
 Run `go run ./examples/agent '<sandbox reference JSON>' 'Explain this project'` with an existing Sprite, a preconfigured worker and an exported `SPRITES_TOKEN`. The example writes the session reference to stderr and the result to stdout. It leaves the sandbox intact.
 
@@ -34,7 +34,7 @@ provider := upstash.Config{
     APIKey: key, Snapshot: seed, Headers: headers,
     AllowedDomains: []string{host},
 }.Provider()
-box, err := enclave.Create(ctx, provider, name)
+box, err := enclave.New(ctx, provider, name)
 ```
 
 ## Internal qualification CLI

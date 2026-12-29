@@ -36,7 +36,7 @@ func Bind(s Source) (Binding, error) {
 		return Binding{}, s.err
 	}
 	if s.provider == nil {
-		return Binding{}, ErrInvalid
+		return Binding{}, Invalid("configure provider")
 	}
 	return Binding{s.provider}, nil
 }

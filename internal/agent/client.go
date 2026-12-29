@@ -16,7 +16,7 @@ import (
 
 // ErrRecreationRequired means an immutable external binding cannot be changed.
 // The caller chooses whether to provision a replacement.
-var ErrRecreationRequired = errors.New("sandbox recreation required")
+var ErrRecreationRequired = sandbox.ErrRecreationRequired
 
 // Provider supports sandbox operations and bidirectional ACP processes.
 type Provider interface {

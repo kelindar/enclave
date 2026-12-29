@@ -1,33 +1,33 @@
 package enclave
 
-import driver "github.com/kelindar/enclave/internal/driver"
+import (
+	"io"
 
+	driver "github.com/kelindar/enclave/internal/driver"
+)
+
+// Ref is the serializable identity of a sandbox in its provider account.
 type Ref = driver.SandboxRef
-type Command = driver.Command
+
+// Command runs an argument vector directly. With either writer set, Exec
+// streams output and discards the unspecified stream. Leave both nil to capture.
+type Command struct {
+	Argv           []string
+	Dir            string
+	Env            map[string]string
+	Stdout, Stderr io.Writer
+}
+
+func (c Command) command() driver.Command {
+	return driver.Command{Argv: c.Argv, Dir: c.Dir, Env: c.Env}
+}
+
+// Result contains captured output and the exit code, if observed.
 type Result = driver.Result
+
+// Status reports the normalized state and native provider status.
 type Status = driver.Status
-type State = driver.State
+
+// Error describes an operation failure. Check Category for the reason and
+// Outcome for dispatch certainty. Never automatically replay an unknown outcome.
 type Error = driver.Error
-type Outcome = driver.Outcome
-
-const UnknownState = driver.UnknownState
-const Pending = driver.Pending
-const Running = driver.Running
-const Stopped = driver.Stopped
-const Paused = driver.Paused
-const Failed = driver.Failed
-const NotDispatched = driver.NotDispatched
-const Rejected = driver.Rejected
-const Confirmed = driver.Confirmed
-const Unknown = driver.Unknown
-
-var ErrInvalid = driver.ErrInvalid
-var ErrUnsupported = driver.ErrUnsupported
-var ErrNotFound = driver.ErrNotFound
-var ErrConflict = driver.ErrConflict
-var ErrAuth = driver.ErrAuth
-var ErrRateLimit = driver.ErrRateLimit
-var ErrTemporary = driver.ErrTemporary
-var ErrUnknown = driver.ErrUnknown
-var ErrState = driver.ErrState
-var ErrStale = driver.ErrStale

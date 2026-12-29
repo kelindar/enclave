@@ -14,7 +14,7 @@ type boxProvider struct {
 	driver.Driver
 	ref     Ref
 	result  Result
-	command Command
+	command driver.Command
 	file    bytes.Buffer
 	deleted Ref
 	err     error
@@ -23,7 +23,7 @@ type boxProvider struct {
 func (p *boxProvider) Create(context.Context, driver.CreateOptions) (Ref, error) { return p.ref, p.err }
 func (p *boxProvider) Status(context.Context, Ref) (Status, error)               { return Status{}, p.err }
 func (p *boxProvider) Delete(_ context.Context, ref Ref) error                   { p.deleted = ref; return nil }
-func (p *boxProvider) Exec(_ context.Context, _ Ref, cmd Command) (Result, error) {
+func (p *boxProvider) Exec(_ context.Context, _ Ref, cmd driver.Command) (Result, error) {
 	p.command = cmd
 	return p.result, p.err
 }
@@ -49,16 +49,16 @@ func TestSandbox(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "saved", string(data))
 	_, err = box.Terminal(ctx, Command{Argv: []string{"true"}})
-	require.ErrorIs(t, err, ErrUnsupported)
+	require.ErrorIs(t, err, driver.ErrUnsupported)
 	require.Zero(t, p.deleted)
 	require.NoError(t, restored.Delete(ctx))
 	require.Equal(t, p.ref, p.deleted)
-	p.err = ErrUnknown
+	p.err = driver.ErrUnknown
 	partial, err := New(ctx, driver.Configure(p, nil, nil))
-	require.ErrorIs(t, err, ErrUnknown)
+	require.ErrorIs(t, err, driver.ErrUnknown)
 	require.Equal(t, p.ref, partial.Ref())
 	_, err = Open(ctx, driver.Configure(p, nil, nil), p.ref)
-	require.ErrorIs(t, err, ErrUnknown)
+	require.ErrorIs(t, err, driver.ErrUnknown)
 }
 
 func TestSandboxRun(t *testing.T) {
@@ -80,7 +80,7 @@ func TestSandboxRun(t *testing.T) {
 	require.ErrorContains(t, err, "status 7")
 	p.result.ExitCode = nil
 	_, err = box.Run(ctx, "true")
-	require.ErrorIs(t, err, ErrUnknown)
+	require.ErrorIs(t, err, driver.ErrUnknown)
 	p.err = context.Canceled
 	_, err = box.Run(ctx, "true")
 	require.ErrorIs(t, err, context.Canceled)
@@ -88,7 +88,7 @@ func TestSandboxRun(t *testing.T) {
 
 type streamingProvider struct{ *boxProvider }
 
-func (p streamingProvider) ExecStream(ctx context.Context, ref Ref, cmd Command, stdout, stderr io.Writer) (Result, error) {
+func (p streamingProvider) ExecStream(ctx context.Context, ref Ref, cmd driver.Command, stdout, stderr io.Writer) (Result, error) {
 	if _, err := io.WriteString(stdout, "output"); err != nil {
 		return Result{}, err
 	}
@@ -104,10 +104,26 @@ func TestSandboxStream(t *testing.T) {
 	box, err := New(ctx, driver.Configure(p, nil, nil))
 	require.NoError(t, err)
 	var stdout, stderr bytes.Buffer
-	result, err := box.Stream(ctx, Command{Argv: []string{"sh", "-c", "exit 7"}}, &stdout, &stderr)
+	result, err := box.Exec(ctx, Command{Argv: []string{"sh", "-c", "exit 7"}, Stdout: &stdout, Stderr: &stderr})
 	require.NoError(t, err)
 	require.Equal(t, 7, *result.ExitCode)
 	require.Equal(t, []string{"sh", "-c", "exit 7"}, p.command.Argv)
 	require.Equal(t, "output", stdout.String())
 	require.Equal(t, "diagnostic", stderr.String())
+}
+
+func TestCreationName(t *testing.T) {
+	p := driver.Configure(&boxProvider{}, nil, func(_ context.Context, name string) (Ref, error) {
+		require.Equal(t, "saved", name)
+		return Ref{ID: name}, nil
+	})
+	_, err := New(t.Context(), p, "saved")
+	require.NoError(t, err)
+	for _, names := range [][]string{{""}, {"one", "two"}} {
+		_, err := New(t.Context(), p, names...)
+		var failure *Error
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, "invalid", failure.Category())
+		require.Equal(t, "not_dispatched", string(failure.Outcome))
+	}
 }

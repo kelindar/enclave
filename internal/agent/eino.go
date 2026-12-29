@@ -25,6 +25,16 @@ type EinoSettings struct {
 	Temperature *float32 `json:"temperature,omitempty"`
 }
 
+// GenericLaunch rejects Eino-only settings for plain ACP workers.
+func GenericLaunch(command sandbox.Command, req Request) (Launch, error) {
+	if req.Model.configured() || requiresEino(req) {
+		return Launch{}, sandbox.Unsupported("configure Eino options for generic ACP")
+	}
+	return Launch{Start: func(context.Context, sandbox.Provider, sandbox.SandboxRef, ModelConfig, Token) (sandbox.Command, error) {
+		return command, nil
+	}}, nil
+}
+
 func requiresEino(req Request) bool {
 	return req.History != nil || req.Settings.Instructions != "" || len(req.Settings.LocalTools) != 0 || req.Settings.MaxSteps != 0 || req.Settings.Temperature != nil
 }

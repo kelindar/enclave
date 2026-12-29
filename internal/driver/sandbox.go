@@ -211,3 +211,46 @@ func (e *Error) Is(target error) bool {
 }
 
 func (e *Error) Unwrap() error { return e.Cause }
+
+// Category returns a stable machine-readable failure category.
+func (e *Error) Category() string {
+	switch e.Kind {
+	case ErrExit:
+		return "exit"
+	case io.ErrShortBuffer:
+		return "truncated"
+	case ErrInvalid:
+		return "invalid"
+	case ErrUnsupported:
+		return "unsupported"
+	case ErrNotFound:
+		return "not_found"
+	case ErrConflict:
+		return "conflict"
+	case ErrAuth:
+		return "auth"
+	case ErrRateLimit:
+		return "rate_limit"
+	case ErrTemporary:
+		return "temporary"
+	case ErrState:
+		return "state"
+	case ErrStale:
+		return "stale"
+	case ErrRecreationRequired:
+		return "recreate"
+	default:
+		return "unknown"
+	}
+}
+
+var ErrExit = errors.New("nonzero command exit")
+var ErrRecreationRequired = errors.New("sandbox recreation required")
+
+// Invalid reports a local validation failure before dispatch.
+func Invalid(op string) error { return &Error{Op: op, Kind: ErrInvalid, Outcome: NotDispatched} }
+
+// Unsupported reports an unavailable capability before dispatch.
+func Unsupported(op string) error {
+	return &Error{Op: op, Kind: ErrUnsupported, Outcome: NotDispatched}
+}

@@ -22,7 +22,7 @@ func TestOffline(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"sbx_1","status":"running"}`))
 	})
 	p := munito.Config{APIKey: "key", Endpoint: "https://fixture.example", Template: "go", Offline: true}
-	box, err := enclave.Create(t.Context(), p.Provider(), "build")
+	box, err := enclave.New(t.Context(), p.Provider(), "build")
 	require.NoError(t, err)
 	require.Equal(t, "sbx_1", box.Ref().ID)
 }

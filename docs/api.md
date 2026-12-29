@@ -5,16 +5,16 @@ The root package is now `enclave`. The module path is unchanged. This release br
 | Previous call or type | New application code |
 |---|---|
 | `sprites.New(sprites.Config{Token: token})` and `client.Create(ctx, opts)` | `box, err := enclave.New(ctx, sprites.New(token))` |
-| `sandbox.CreateOptions{RequestID: name}` | `enclave.Create(ctx, provider, name)` for durable provisioning |
+| `sandbox.CreateOptions{RequestID: name}` | `enclave.New(ctx, provider, name)` for durable provisioning |
 | `sandbox.SandboxRef` | `enclave.Ref` returned by `box.Ref()` |
 | Repeated provider calls with a saved reference | `enclave.Open(ctx, provider, ref)` once, then methods on the box |
 | `client.Exec(ctx, ref, cmd)` | `box.Exec(ctx, cmd)` for direct arguments or `box.Run(ctx, script)` for trusted shell text |
-| `client.ExecStream(ctx, ref, cmd, out, diag)` | `box.Stream(ctx, cmd, out, diag)` |
-| `ReadFile`, `WriteFile` | `Download`, `Upload` for streams or `Read`, `Write` for bytes |
+| `client.ExecStream(ctx, ref, cmd, out, diag)` | Set `cmd.Stdout` and `cmd.Stderr`, then call `box.Exec(ctx, cmd)` |
+| `ReadFile`, `WriteFile` | `box.File(path).Read(ctx, dst)`, `box.File(path).Write(ctx, src)` for streams or `Read`, `Write` for bytes |
 | `OpenProcess`, `OpenTerminal` | `box.Start(ctx, cmd)`, `box.Terminal(ctx, cmd)` |
-| Process and terminal capability assertions | Save a nonempty `ID()`, then call `box.Attach` or `box.AttachTerminal`. Check for `enclave.ErrUnsupported`. |
+| Process and terminal capability assertions | Save a nonempty `ID()`, then call `box.Attach` or `box.AttachTerminal`. Check for the `"unsupported"` category. |
 | `agent.Client` with per-request targeting | `agent.New(box, config)` or `agent.Open(box, saved, config)` |
-| `agent.Request` | `session.Run(ctx, prompt, emit)` or `session.RunTurn(ctx, turn, emit)` |
+| `agent.Request` | `session.Run(ctx, prompt, emit)` or `session.Turn(ctx, turn, emit)` |
 | `agent.SessionRef` | `agent.Ref` from `session.Ref()` or the ready event |
 | `Cancel`, `CancelAndWait` | Cancel the context. Wait for the running call to return outside its callback. |
 | `client.DeleteSandbox(ctx, ref)` | Finish active turns, close the session, then call `box.Delete(ctx)` |
@@ -27,25 +27,35 @@ Upstash accepts a prepared snapshot and creation-time headers through `upstash.C
 
 ## Durable conversations
 
-Configure the installed worker, model, MCP servers, credential sources and permission callback once in `agent.Config`. Supply a type with `Token(context.Context) (agent.Token, error)` as the credential source. Scope credentials to their HTTPS endpoints. A nonzero idle timeout allows reuse between turns. Use one active session per sandbox when switching sandbox-wide credentials. Close the old session before opening a replacement. Coordinate access across service instances in the application.
+Configure the installed worker, model, MCP servers, credential sources and permission callback once in `agent.Config`. Set `agent.Credential.Token` to a callback returning the token, its expiry and any error. Set `External` for provider-injected endpoint credentials. Additional outbound bindings always use provider injection. Scope credentials to their HTTPS endpoints. A nonzero idle timeout allows reuse between turns. Use one active session per sandbox when switching sandbox-wide credentials. Close the old session before opening a replacement. Coordinate access across service instances in the application.
 
 For a chat service, use the durable transcript as the authority. Bind the saved session to its original workspace and send the full pre-turn history, including on warm turns. A non-nil empty slice explicitly starts with no history. The callback must persist the session reference before returning from the ready event. Keep requests and returned messages immutable while retained by the session. Commit a completed delta once, including its user input. Leave cancelled or uncertain turns out of the transcript until reconciled.
+
+## Changes since the first revision of PR #1
+
+The [runner example](../examples/noeti/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials on `Config.Model.Auth`, server credentials on each entry of `Config.MCP`, and tool settings directly on `Config`. The default worker is `enclave-eino`. Set `Worker` to an argument vector to override it.
+
+`agent.Event` carries all updates. Compare `event.Type` with `agent.SessionReady` when persisting identity. The other event values are `session.update`, `permission.requested`, `permission.resolved`, `turn.completed` and `turn.failed`. Read tool progress from `event.Tool`. Permission decisions still use the synchronous permission callback.
+
+Both `box.Start` and `box.Terminal` return a process with `Stdin`, `Stdout` and `Stderr` fields. A PTY merges output into stdout and supports `Resize`. Read through EOF before `Wait`. Closing PTY stdin disconnects it. The normalized status values are `pending`, `running`, `paused`, `stopped`, `failed` and `unknown`.
+
+Use `errors.As` to inspect `*enclave.Error`. Its `Category()` returns `invalid`, `unsupported`, `not_found`, `conflict`, `auth`, `rate_limit`, `temporary`, `state`, `stale`, `recreate`, `exit`, `truncated` or `unknown`. A `recreate` failure means an immutable binding must be replaced. Inspect `Outcome` separately for `not_dispatched`, `rejected`, `confirmed` or `unknown`. Reconcile unknown outcomes before retrying.
 
 ## Inventory
 
 The baseline is commit `9e0a0b1`, before PR #1. The count includes exported package names and public method sets on exported types, including promoted and interface methods. It counts a type alias and its accessible methods just like a defined type. Fields are shown separately. The six library packages exclude commands, examples, tests and Go-internal packages.
 
-| Package | Names before | Names after | Fields before | Fields after |
-|---|---:|---:|---:|---:|
-| root | 78 | 63 | 21 | 18 |
-| agent | 48 | 29 | 59 | 51 |
-| cloudflare | 58 | 1 | 41 | 0 |
-| munito | 71 | 3 | 131 | 5 |
-| sprites | 107 | 2 | 112 | 0 |
-| upstash | 101 | 3 | 128 | 6 |
-| **Total** | **463** | **101** | **492** | **80** |
+| Package | Before PR | Previous revision | Now | Fields before PR | Fields now |
+|---|---:|---:|---:|---:|---:|
+| root | 78 | 63 | 33 | 21 | 23 |
+| agent | 48 | 29 | 17 | 59 | 42 |
+| cloudflare | 58 | 1 | 1 | 41 | 0 |
+| munito | 71 | 3 | 3 | 131 | 5 |
+| sprites | 107 | 2 | 2 | 112 | 0 |
+| upstash | 101 | 3 | 3 | 128 | 6 |
+| **Total** | **463** | **101** | **59** | **492** | **76** |
 
-The public name count fell by 78.2%. The root and agent packages together fell from 126 to 92. Most of the reduction comes from removing the public provider management APIs.
+The public name count fell by 87.3% from the base and 41.6% from revision `ee90155`. Exported fields fell from 80 to 76 in this revision.
 
 <details>
 <summary>root</summary>
@@ -56,7 +66,7 @@ The public name count fell by 78.2%. The root and agent packages together fell f
 
 **After**
 
-`Command`, `Confirmed`, `Create`, `ErrAuth`, `ErrConflict`, `ErrInvalid`, `ErrNotFound`, `ErrRateLimit`, `ErrStale`, `ErrState`, `ErrTemporary`, `ErrUnknown`, `ErrUnsupported`, `Error`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `Failed`, `New`, `NotDispatched`, `Open`, `Outcome`, `Paused`, `Pending`, `Process`, `Process.Close`, `Process.ID`, `Process.Stderr`, `Process.Stdin`, `Process.Stdout`, `Process.Wait`, `Provider`, `Ref`, `Rejected`, `Result`, `Running`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Delete`, `Sandbox.Download`, `Sandbox.Exec`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Stream`, `Sandbox.Terminal`, `Sandbox.Upload`, `Sandbox.Write`, `State`, `Status`, `Stopped`, `Terminal`, `Terminal.Close`, `Terminal.ExitCode`, `Terminal.ID`, `Terminal.Read`, `Terminal.Resize`, `Terminal.Write`, `Unknown`, `UnknownState`
+`Command`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `File`, `File.Read`, `File.Write`, `New`, `Open`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Delete`, `Sandbox.Exec`, `Sandbox.File`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Write`, `Status`
 
 </details>
 
@@ -69,7 +79,7 @@ The public name count fell by 78.2%. The root and agent packages together fell f
 
 **After**
 
-`Config`, `Credential`, `ErrRecreationRequired`, `Event`, `EventType`, `External`, `Internal`, `MCPServer`, `Model`, `New`, `Open`, `PermissionRequested`, `PermissionResolved`, `Ref`, `Result`, `Result.Complete`, `Session`, `Session.Close`, `Session.Ref`, `Session.Run`, `Session.RunTurn`, `SessionReady`, `SessionUpdate`, `Settings`, `Token`, `ToolEvent`, `Turn`, `TurnCompleted`, `TurnFailed`
+`Config`, `Credential`, `Event`, `MCPServer`, `Model`, `New`, `Open`, `Ref`, `Result`, `Result.Complete`, `Session`, `Session.Close`, `Session.Ref`, `Session.Run`, `Session.Turn`, `SessionReady`, `Turn`
 
 </details>
 

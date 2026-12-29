@@ -9,6 +9,6 @@ import (
 )
 
 func TestInvalidName(t *testing.T) {
-	_, err := enclave.Create(t.Context(), sprites.New("fixture"), "invalid/name")
-	require.ErrorIs(t, err, enclave.ErrInvalid)
+	_, err := enclave.New(t.Context(), sprites.New("fixture"), "invalid/name")
+	require.Equal(t, "invalid", err.(*enclave.Error).Category())
 }

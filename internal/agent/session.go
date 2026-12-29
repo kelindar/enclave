@@ -11,8 +11,8 @@ import (
 )
 
 // Session tracks a single conversation on a shared Client. Close the Client
-// at shutdown. Completed Eino messages are retained until the next authoritative
-// transcript is supplied. Reopening requires explicit history.
+// at shutdown. Text-only conversations retain completed Eino messages locally.
+// Once the caller supplies a transcript it must keep supplying it.
 type Session struct {
 	client  *Client
 	mu      sync.Mutex
@@ -59,12 +59,16 @@ func (s *Session) Run(ctx context.Context, req Request, emit EventHandler) (Resu
 		return Result{}, failure("run busy session", sandbox.ErrConflict, sandbox.NotDispatched, nil)
 	}
 	ref := s.ref
-	if s.client.config.Launch.Eino && req.History == nil {
+	local := req.History == nil
+	if s.client.config.Launch.Eino && local {
 		if ref.SessionID != "" && s.history == nil {
 			s.mu.Unlock()
 			return Result{}, failure("restore session history", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
 		}
 		req.History = s.history
+	}
+	if !local {
+		s.history = nil
 	}
 	s.running = true
 	s.mu.Unlock()
@@ -95,7 +99,9 @@ func (s *Session) Run(ctx context.Context, req Request, emit EventHandler) (Resu
 		if err := ValidateHistory(transcript); err != nil {
 			return result, err
 		}
-		s.history = transcript
+		if local {
+			s.history = transcript
+		}
 	}
 	return result, err
 }

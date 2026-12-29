@@ -53,12 +53,9 @@ func TestSessionHistory(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
 	}
-	_, err := s.Run(t.Context(), Text("follow-up"), nil)
-	require.NoError(t, err)
-	saved := einoPrompt(t, <-p.prompt).History
-	require.Len(t, saved, 3)
-	require.Equal(t, "edited", saved[0].Content)
-	require.Equal(t, "ok", saved[2].Content)
+	_, err := s.Run(t.Context(), Text("missing history"), nil)
+	require.ErrorIs(t, err, sandbox.ErrInvalid)
+	require.Equal(t, int32(2), p.prompts.Load())
 	require.Equal(t, int32(1), p.opened.Load())
 }
 
@@ -74,4 +71,17 @@ func TestSessionPersistence(t *testing.T) {
 	require.Error(t, err)
 	require.NotEmpty(t, s.Ref().SessionID)
 	require.Zero(t, p.prompts.Load())
+}
+
+func TestTextHistory(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	client := reusableClient(t, p, time.Minute)
+	client.config.Launch.Eino = true
+	s := client.NewSession(fixtureRef)
+	first, err := s.Run(t.Context(), Text("first"), nil)
+	require.NoError(t, err)
+	<-p.prompt
+	_, err = s.Run(t.Context(), Text("second"), nil)
+	require.NoError(t, err)
+	require.Equal(t, first.Messages, einoPrompt(t, <-p.prompt).History)
 }

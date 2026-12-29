@@ -21,7 +21,7 @@ func WithSandbox(p enclave.Provider, name string, run func(context.Context, *enc
 	ctx, cancel := context.WithTimeout(interrupt, 4*time.Minute)
 	defer cancel()
 	fmt.Fprintln(os.Stderr, "Recovery name", name)
-	box, err := enclave.Create(ctx, p, name)
+	box, err := enclave.New(ctx, p, name)
 	if err != nil {
 		return err
 	}
@@ -39,9 +39,9 @@ func WithSandbox(p enclave.Provider, name string, run func(context.Context, *enc
 			return err
 		}
 		switch status.State {
-		case enclave.Failed:
+		case "failed":
 			return fmt.Errorf("provisioning failed (%s)", status.Native)
-		case enclave.Pending:
+		case "pending":
 			select {
 			case <-ctx.Done():
 				return ctx.Err()

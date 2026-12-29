@@ -18,11 +18,11 @@ func New(token string) enclave.Provider {
 // AllowDomains replaces a Sprite's network policy with the specified allow rules.
 func AllowDomains(ctx context.Context, box *enclave.Sandbox, hosts []string) error {
 	if box == nil || len(hosts) == 0 {
-		return enclave.ErrInvalid
+		return driver.Invalid("set allowed domains")
 	}
 	p, ok := driver.ProviderOf(box).(*native.Client)
 	if !ok {
-		return enclave.ErrUnsupported
+		return driver.Unsupported("set allowed domains")
 	}
 	var policy native.NetworkPolicy
 	for _, host := range hosts {

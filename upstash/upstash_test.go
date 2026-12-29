@@ -23,7 +23,7 @@ func TestSnapshot(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"box_1","name":"chat","status":"running"}`))
 	})
 	p := upstash.Config{BaseURL: "https://fixture.example", APIKey: "key", Snapshot: "seed", Headers: map[string]map[string]string{"gateway.example": {"Authorization": "fixture"}}}
-	box, err := enclave.Create(t.Context(), p.Provider(), "chat")
+	box, err := enclave.New(t.Context(), p.Provider(), "chat")
 	require.NoError(t, err)
 	require.Equal(t, "box_1", box.Ref().ID)
 }
