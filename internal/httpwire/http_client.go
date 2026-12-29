@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	sandbox "github.com/kelindar/enclave"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 )
 
 // Client copies the caller's client, sharing its transport and cookie jar.

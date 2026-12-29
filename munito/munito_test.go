@@ -1,0 +1,28 @@
+package munito_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/kelindar/enclave"
+	"github.com/kelindar/enclave/internal/conformance"
+	"github.com/kelindar/enclave/munito"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestOffline(t *testing.T) {
+	conformance.Serve(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, "go", body["template"])
+		assert.Equal(t, false, body["internet"])
+		assert.Equal(t, "build", r.Header.Get("Idempotency-Key"))
+		_, _ = w.Write([]byte(`{"id":"sbx_1","status":"running"}`))
+	})
+	p := munito.Config{APIKey: "key", Endpoint: "https://fixture.example", Template: "go", Offline: true}
+	box, err := enclave.New(t.Context(), p.Provider(), "build")
+	require.NoError(t, err)
+	require.Equal(t, "sbx_1", box.Ref().ID)
+}

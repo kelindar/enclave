@@ -1,0 +1,187 @@
+package munito
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/kelindar/enclave/internal/conformance"
+	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/stretchr/testify/require"
+)
+
+func testRoutes(t *testing.T, exchanges ...conformance.Exchange) *Client {
+	t.Helper()
+	prefix := "/sandboxes/v1"
+	for i, exchange := range exchanges {
+		method, path, _ := strings.Cut(exchange.Request, " ")
+		exchanges[i].Request = method + " " + prefix + path
+	}
+	transport := conformance.HTTP(t, http.Header{"Authorization": {"Bearer test-key"}}, exchanges...)
+	client, err := New(Config{APIKey: "test-key", Endpoint: "https://munito.test/sandboxes/v1", HTTPClient: &http.Client{Transport: transport}})
+	require.NoError(t, err)
+	return client
+}
+
+func testValue[T any](t *testing.T, call func() (T, error)) T {
+	t.Helper()
+	value, err := call()
+	require.NoError(t, err)
+	return value
+}
+
+func liveClient(t *testing.T) *Client {
+	t.Helper()
+	conformance.RequireLive(t, "MUNITO_API_KEY")
+	client, err := New(Config{APIKey: os.Getenv("MUNITO_API_KEY"), Endpoint: os.Getenv("MUNITO_ENDPOINT")})
+	require.NoError(t, err)
+	return client
+}
+
+func TestCreateRecovery(t *testing.T) {
+	check := func(req *http.Request) {
+		require.Equal(t, "persisted-key", req.Header.Get("Idempotency-Key"))
+		require.Nil(t, req.GetBody)
+	}
+	client := testRoutes(t,
+		conformance.Exchange{Request: "POST /sandboxes", Err: io.ErrUnexpectedEOF, Check: check},
+		conformance.Exchange{Request: "POST /sandboxes", Response: `{"id":"sbx_1","status":"pending"}`, Check: check},
+	)
+	opts := sandbox.CreateOptions{RequestID: "persisted-key"}
+	_, err := client.Create(t.Context(), opts)
+	require.ErrorIs(t, err, sandbox.ErrUnknown)
+	ref, err := client.Create(t.Context(), opts)
+	require.NoError(t, err)
+	require.Equal(t, "sbx_1", ref.ID)
+}
+
+func TestCoreExecFiles(t *testing.T) {
+	payload := []byte{0, 0xff, 1}
+	client := testRoutes(t,
+		conformance.Exchange{Request: "POST /sandboxes", Status: http.StatusCreated, Response: `{"id":"sbx_1","status":"pending"}`, JSON: `{"template":"ubuntu"}`, Check: func(r *http.Request) {
+			require.Equal(t, "request-1", r.Header.Get("Idempotency-Key"))
+		}},
+		conformance.Exchange{Request: "GET /sandboxes/sbx_1", Response: `{"id":"sbx_1","status":"running"}`},
+		conformance.Exchange{Request: "POST /sandboxes/sbx_1/exec", Response: "{\"type\":\"stdout\",\"data\":\"ok\"}\n{\"type\":\"exit\",\"exit_code\":0}\n",
+			ResponseHeaders: http.Header{"Content-Type": {"application/x-ndjson"}},
+			JSON:            `{"command":["printf","ok"],"cwd":"/workspace","env":{"ONE":"1"},"stream":true}`,
+		},
+		conformance.Exchange{Request: "PUT /sandboxes/sbx_1/files/content?path=%2Fworkspace%2Fbytes.bin", Response: `{}`, Check: func(r *http.Request) {
+			data, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.Equal(t, payload, data)
+		}},
+		conformance.Exchange{Request: "GET /sandboxes/sbx_1/files/content?path=%2Fworkspace%2Fbytes.bin", Response: string(payload)},
+		conformance.Exchange{Request: "DELETE /sandboxes/sbx_1", Status: http.StatusNotFound, Response: `{"detail":"already deleted"}`},
+	)
+
+	ctx := context.Background()
+
+	ref, err := client.CreateWithOptions(ctx, CreateOptions{
+		RequestID: "request-1",
+		Template:  "ubuntu",
+	})
+	require.NoError(t, err)
+	require.Equal(t, sandbox.SandboxRef{Provider: Provider, ID: "sbx_1"}, ref)
+
+	status, err := client.Status(ctx, ref)
+	require.NoError(t, err)
+	require.Equal(t, sandbox.Status{State: sandbox.Running, Native: "running"}, status)
+
+	result, err := client.Exec(ctx, ref, sandbox.Command{
+		Argv: []string{"printf", "ok"},
+		Dir:  "/workspace",
+		Env:  map[string]string{"ONE": "1"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, sandbox.Result{ExitCode: new(0), Stdout: []byte("ok")}, result)
+
+	require.NoError(t, client.WriteFile(ctx, ref, "/workspace/bytes.bin", bytes.NewReader(payload)))
+	require.Equal(t, payload, conformance.ReadContents(t, ctx, client.ReadFile, ref, "/workspace/bytes.bin"))
+	require.NoError(t, client.Delete(ctx, ref))
+
+	t.Run("reference validation", func(t *testing.T) {
+		client := testRoutes(t)
+		_, err := client.Status(context.Background(), sandbox.SandboxRef{Provider: "other", ID: "sbx_1"})
+		require.ErrorIs(t, err, sandbox.ErrInvalid)
+	})
+}
+
+func TestExecStream(t *testing.T) {
+	client := testRoutes(t, conformance.Exchange{
+		Request: "POST /sandboxes/sbx_1/exec", ResponseHeaders: http.Header{"Content-Type": {"application/x-ndjson"}},
+		Response: `{"type":"start"}
+{"type":"stdout","data":"out\n"}
+{"type":"stderr","data":"err\n"}
+{"type":"truncated","stream":"stderr"}
+{"type":"exit","exit_code":7}
+`,
+	})
+	ref := sandbox.SandboxRef{Provider: Provider, ID: "sbx_1"}
+	var stdout, stderr bytes.Buffer
+	result, err := client.ExecStream(context.Background(), ref, sandbox.Command{Argv: []string{"run"}}, &stdout, &stderr)
+	require.NoError(t, err)
+	require.Equal(t, 7, *result.ExitCode)
+	require.Equal(t, "out\n", stdout.String())
+	require.Equal(t, "err\n", stderr.String())
+	require.True(t, result.StderrTruncated)
+}
+
+func TestNativeCommands(t *testing.T) {
+	client := testRoutes(t,
+		conformance.Exchange{Request: "POST /sandboxes/sbx_1/pause", Response: `{"id":"sbx_1","status":"paused"}`},
+		conformance.Exchange{Request: "POST /sandboxes/sbx_1/resume", JSON: `{"timeout":300}`, Response: `{"id":"sbx_1","status":"running"}`},
+		conformance.Exchange{Request: "POST /sandboxes/sbx_1/fork", JSON: `{"count":2,"memory":false}`, Status: http.StatusCreated, Response: `{"data":[{"id":"sbx_2"},{"id":"sbx_3"}]}`},
+		conformance.Exchange{Request: "POST /sandboxes/sbx_1/commands", Status: http.StatusCreated, Response: `{"id":"cmd_1","status":"running"}`},
+		conformance.Exchange{Request: "GET /sandboxes/sbx_1/commands/cmd_1?stderr=2&stdout=4", Response: `{"id":"cmd_1","status":"exited","exit_code":3,"stdout":"more","stderr":"err"}`},
+		conformance.Exchange{Request: "POST /sandboxes/sbx_1/commands/cmd_1/signal", JSON: `{"signal":15}`, Response: `{"id":"cmd_1","status":"exited","exit_code":143}`},
+		conformance.Exchange{Request: "DELETE /sandboxes/sbx_1/commands/cmd_1", Status: http.StatusNotFound, Response: `{"detail":"command not found"}`},
+	)
+
+	ref := sandbox.SandboxRef{Provider: Provider, ID: "sbx_1"}
+	ctx := context.Background()
+
+	paused, err := client.Pause(ctx, ref)
+	require.NoError(t, err)
+	require.Equal(t, ref, paused)
+	resumed, err := client.Resume(ctx, ref, ResumeOptions{TimeoutSeconds: 300})
+	require.NoError(t, err)
+	require.Equal(t, ref, resumed)
+	forks, err := client.Fork(ctx, ref, ForkOptions{Count: 2, Memory: new(false)})
+	require.NoError(t, err)
+	require.Equal(t, []sandbox.SandboxRef{
+		{Provider: Provider, ID: "sbx_2"},
+		{Provider: Provider, ID: "sbx_3"},
+	}, forks)
+
+	commandRef, err := client.StartCommand(ctx, ref, sandbox.Command{Argv: []string{"sleep", "1"}})
+	require.NoError(t, err)
+	require.Equal(t, "cmd_1", commandRef.ID)
+	command, err := client.GetCommand(ctx, commandRef, 4, 2)
+	require.NoError(t, err)
+	require.Equal(t, "exited", command.Status)
+	require.Equal(t, []byte("more"), command.Stdout)
+	require.Equal(t, 3, *command.ExitCode)
+	_, err = client.SignalCommand(ctx, commandRef, 15)
+	require.NoError(t, err)
+	require.NoError(t, client.DeleteCommand(ctx, commandRef))
+}
+
+// TestLive is intentionally opt-in. It requires a real Munito key and creates
+// disposable sandboxes; ordinary unit test runs never contact the provider.
+func TestLive(t *testing.T) {
+	client := liveClient(t)
+	conformance.Live(t, client, conformance.RecoveryOptions)
+}
+
+func TestLiveProcess(t *testing.T) {
+	client := liveClient(t)
+	ref, err := client.Create(t.Context(), conformance.RecoveryOptions())
+	conformance.CleanupSandbox(t, client, ref)
+	require.NoError(t, err)
+	conformance.Process(t, client, ref)
+}

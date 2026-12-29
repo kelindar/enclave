@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	sandbox "github.com/kelindar/enclave"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
 )
 

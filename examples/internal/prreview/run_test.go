@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kelindar/enclave/cloudflare"
+	"github.com/kelindar/enclave/internal/cloudflare"
 	"github.com/kelindar/enclave/internal/conformance"
+	driver "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,7 +50,7 @@ func TestRunThroughOfflineBridge(t *testing.T) {
 		conformance.Exchange{Request: "GET /repos/owner/project/pulls/12", Response: `{"head":{"sha":"` + sha + `","repo":{"full_name":"fork/project"}}}`},
 		conformance.Exchange{Request: "GET /repos/fork/project/tarball/" + sha, Response: "commit archive"},
 	)
-	result, err := run(Sandbox{Provider: client, RecoveryInput: "pr-sandbox", Offline: true}, gh, pullRequest{repo: "owner/project", number: "12"}, false, gh.archive)
+	result, err := run(Sandbox{Provider: driver.Configure(client, nil, nil), RecoveryInput: "pr-sandbox", Offline: true}, gh, pullRequest{repo: "owner/project", number: "12"}, false, gh.archive)
 	require.NoError(t, err)
 	require.Equal(t, report{coverage: "92.9%"}, result)
 }

@@ -1,19 +1,12 @@
 # Enclave
 
-Enclave is a Go SDK for running commands, transferring files and running ACP agents in remote Linux sandboxes. The same `sandbox.Provider` interface works with Sprites, Upstash, Munito and Cloudflare.
+Run commands and conversational agents in remote Linux workspaces from Go 1.26+. Enclave supports Sprites, Upstash, Munito and a Cloudflare bridge.
 
-**Preview.** All four adapters have local tests. Live Eino fixtures previously passed on Sprites and Upstash. Cloudflare, Munito and production model/MCP integration remain experimental. See the [qualification record](docs/coverage.md) and [migration notes](docs/agent-guide.md#pre-release-api-changes).
+This preview changes the public API. See the [migration guide and API inventory](docs/api.md). Local fixtures cover all four adapters. Live worker qualification is partial. See [coverage](docs/coverage.md) before choosing a provider.
 
 ## Run a command
 
-Use Go 1.26 or newer. In a new directory, initialize a module and install the Sprites adapter. The root package is named `sandbox`.
-
-```sh
-go mod init example.com/hello
-go get github.com/kelindar/enclave/sprites
-```
-
-Save this as `main.go`, export `SPRITES_TOKEN` and run `go run .`. This creates a billable Sprite, prints its Linux kernel version and attempts to delete it even if execution fails.
+Install with `go get github.com/kelindar/enclave/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
 
 ```go
 package main
@@ -26,137 +19,81 @@ import (
     "os"
     "time"
 
-    sandbox "github.com/kelindar/enclave"
+    "github.com/kelindar/enclave"
     "github.com/kelindar/enclave/sprites"
 )
 
 func main() {
-    if err := run(); err != nil {
+    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+    defer cancel()
+    if err := run(ctx); err != nil {
         log.Fatal(err)
     }
 }
 
-func run() (err error) {
-    client, err := sprites.New(sprites.Config{Token: os.Getenv("SPRITES_TOKEN")})
-    if err != nil {
-        return err
-    }
-    name, err := sprites.NewName("hello")
-    if err != nil {
-        return err
-    }
-    log.Printf("Sprite recovery name %s", name)
-    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-    defer cancel()
-    ref, err := client.Create(ctx, sandbox.CreateOptions{RequestID: name})
+func run(ctx context.Context) (err error) {
+    box, err := enclave.New(ctx, sprites.New(os.Getenv("SPRITES_TOKEN")))
     if err != nil {
         return err
     }
     defer func() {
-        cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
-        defer stop()
-        err = errors.Join(err, client.Delete(cleanup, ref))
+        cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+        defer cancel()
+        err = errors.Join(err, box.Delete(cleanup))
     }()
 
-    result, err := client.Exec(ctx, ref, sandbox.Command{Argv: []string{"uname", "-sr"}})
+    out, err := box.Run(ctx, "uname -sr")
     if err != nil {
         return err
     }
-    if result.ExitCode == nil {
-        return errors.New("command exit status unknown")
-    }
-    if *result.ExitCode != 0 {
-        return fmt.Errorf("uname exited with %d", *result.ExitCode)
-    }
-    fmt.Print(string(result.Stdout))
+    fmt.Print(string(out))
     return nil
 }
 ```
 
-## Providers and examples
+`Run` uses `sh -c` for trusted scripts. It returns stdout and reports nonzero or missing exit status and truncated stdout as errors. Use `box.Exec(ctx, enclave.Command{Argv: args})` for untrusted arguments, environment variables, a working directory or detailed exit status. Set `Command.Stdout` or `Command.Stderr` to stream output. The other stream is discarded unless you also set its writer. With neither set, `Exec` captures both. Inspect `Result.ExitCode` even on success. A nil code means the status is unknown. Captured output is limited to 1 MiB per stream.
 
-From the repository root, fill in the root `.env` using `.env.example` and plain `KEY=value` entries. All examples load it from the module root, and exported variables take precedence. Each command below creates one disposable sandbox, prints its JSON reference, and attempts cleanup on exit. Provisioning may incur charges.
+Use `Read` and `Write` for small files, or `box.File(path).Read(ctx, dst)` and `box.File(path).Write(ctx, src)` to stream them. Partial transfers are possible. `Start` opens a process. Drain stdout and stderr concurrently, close stdin for EOF, wait and close the process. `Terminal` returns the same process type with merged output on `Stdout`. Read through EOF before calling `Wait`. Closing terminal stdin disconnects the PTY.
 
-| Provider | Run | Environment | Method examples |
-|---|---|---|---|
-| Munito | `go run ./examples/munito` | `MUNITO_API_KEY`, optional `MUNITO_ENDPOINT` | [Munito](examples/munito/demo_main_test.go) |
-| Cloudflare | `go run ./examples/cloudflare` | `ENCLAVE_CLOUDFLARE_URL`, `ENCLAVE_CLOUDFLARE_TOKEN` | [Cloudflare](examples/cloudflare/demo_main_test.go) |
-| Upstash | `go run ./examples/upstash` | `UPSTASH_BOX_API_KEY`, optional `UPSTASH_BOX_BASE_URL` | [Upstash](examples/upstash/demo_main_test.go) |
-| Fly.io Sprites | `go run ./examples/sprites` | `SPRITES_TOKEN` | [Sprites](examples/sprites/demo_main_test.go) |
+## Run an agent
 
-Cloudflare requires a deployed bridge. The [conformance Worker](cloudflare/testdata/worker/README.md) implements the quick-start routes in the [draft protocol](docs/cloudflare-bridge.md).
-
-[Run Go pull request tests on each provider](docs/pull-requests.md).
-
-## Commands and files
-
-`Exec` runs an argument list directly. Pass `sh -c` explicitly for shell syntax. Use `ExecStream` to write stdout and stderr to separate `io.Writer` values. For bidirectional input, use `OpenProcess`, drain both output streams concurrently, close stdin to signal EOF, then call `Wait` and `Close`.
-
-`WriteFile` reads from an `io.Reader` and `ReadFile` writes to an `io.Writer`. See the [binary file round trip](examples/internal/demo/run_example.go).
-
-All four clients implement `sandbox.Streamer` and `sandbox.ProcessOpener`. Sprites, Upstash and Cloudflare also support interactive terminals. See [provider capabilities and release gates](docs/coverage.md) for bridge requirements and live coverage.
-
-## Remote agents
-
-[Install the Eino worker in a caller-owned snapshot](docs/agent-guide.md#prepare-a-worker-snapshot) before provisioning. The Linux worker needs trusted CA roots and a writable working directory. Shell tools need `/bin/sh`, filesystem grep needs `rg`, and skills need `skills/<name>/SKILL.md` under the working directory.
-
-For shared model and MCP authentication, use one external `Request.Outbound` binding on a trusted HTTPS host. Leave both endpoint credentials empty. Omit the binding on Upstash continuation and check its expiry in your application. A replacement on an existing box returns `agent.ErrRecreationRequired` before prompt dispatch. [External snapshot qualification](docs/coverage.md#upstash-integration-gate) remains blocked.
-
-Set `Request.TurnID` to correlate events, local tool timings and gateway requests. The [turn contract](docs/remote-agents.md#turn-correlation-and-recovery) explains how to handle interruptions and unknown outcomes.
-
-`agent.New` accepts any `agent.Provider` (a sandbox provider with `OpenProcess`). This example starts a session in an existing sandbox with an installed Eino worker. It assumes a configured `model`, an absolute working directory and a callback that saves the session before prompt dispatch.
+[Install the worker](docs/agent-guide.md) and configure its model. For a workspace with a preconfigured `enclave-eino` executable on PATH, import `github.com/kelindar/enclave/agent` and use the following pattern.
 
 ```go
-func review(ctx context.Context, provider agent.Provider, ref sandbox.SandboxRef,
-    model agent.ModelConfig, persistSession func(agent.SessionRef) error,
-) (agent.Result, error) {
-    client, err := agent.New(provider, agent.Config{
-        Cwd: "/workspace",
-        Launch: agent.EinoLaunch(sandbox.Command{Argv: []string{"enclave-eino"}}),
-    })
-    if err != nil {
-        return agent.Result{}, err
-    }
-    defer client.Close()
-
-    return client.Run(ctx, agent.Request{
-        Sandbox: &ref,
-        Model:   model,
-        Input:   []acp.ContentBlock{acp.TextBlock("Explain this project")},
-        Settings: agent.EinoSettings{LocalTools: []string{"filesystem"}},
-    }, func(event agent.Event) error {
-        if event.Type == agent.SessionReady {
-            return persistSession(*event.Session)
-        }
-        return nil
-    })
+session, err := agent.New(box, agent.Config{})
+if err != nil {
+    return err
 }
+defer session.Close()
+
+result, err := session.Run(ctx, "Explain this project", onEvent)
 ```
 
-Import `github.com/kelindar/enclave/agent` and `acp "github.com/coder/acp-go-sdk"`. The sandbox sets the filesystem boundary. Tools can access paths outside the working directory.
+Use `nil` for `onEvent` to discard events. To resume a conversation later, persist the reference synchronously at `agent.SessionReady` before the prompt is dispatched. Return an error from the callback to prevent dispatch. Cancel via the turn context. Closing a session releases its worker connection and leaves the sandbox intact.
 
-- **Create** by omitting both `Sandbox` and `Session` and supplying `Create` options. If setup fails before `SessionReady`, check `result.Session.Sandbox` for a billable resource. Save any known reference for recovery or cleanup. For a confirmed disposable creation, use a fresh bounded cleanup context with `client.DeleteSandbox(cleanup, result.Session.Sandbox)` even if worker setup failed. Reconcile an unknown creation before deleting anything.
-- **Continue** with `Session: &result.Session` and omit both `Sandbox` and `Create`. Send your full history every turn. When `err == nil && result.Complete()`, append the returned messages (including the user input) once and call `agent.ValidateHistory` on the combined transcript before saving it. Cancelled and truncated turns can return a nil error. Keep their messages separate.
-- **Cancel** with `client.Cancel(ctx, session)` inside callbacks. Use `CancelAndWait` outside callbacks when confirmation is required.
-- **Close** releases idle workers. `client.DeleteSandbox(ctx, ref)` destroys all sessions and files in the sandbox, including a sandbox you supplied.
+`Run` keeps completed Eino turns in memory. Keep the messages immutable. For application-owned history, use `Turn` with `agent.Turn{ID: id, Input: blocks, History: history}`. Save the returned message delta once when `err == nil && result.Complete()`. After a restart call `enclave.Open(ctx, provider, saved.Sandbox)`, then `agent.Open(box, saved, config)`. Supply a non-nil transcript on the first resumed Eino turn. An empty slice explicitly selects an empty transcript.
 
-See the [worker setup and chat guide](docs/agent-guide.md), [runnable agent example](examples/agent/main.go) and [session contract](docs/remote-agents.md).
+The [chat runner example](examples/chatrunner/runner.go) shows how to persist session readiness, publish events and commit a completed message delta. After supplying explicit history, keep supplying it on every Eino turn. Enclave leaves that transcript with the application.
 
-## Recovery and errors
+## Providers and examples
 
-Save the `SandboxRef` in your session record. It contains the provider, resource ID, and name when supplied. Any service instance can use it with a client configured for the owning account. Use `Status` to look up the sandbox before deciding whether to resume, restore, or submit new work.
+Run these from the module root. The four disposable examples read the root `.env` and prefer exported variables. Each prints its recovery name and reference, waits for provisioning, runs a command, verifies a binary file and attempts cleanup. Provider charges may apply.
 
-| Provider | Recover if create returns an unknown outcome |
-|---|---|
-| Munito | Persist `RequestID` as the idempotency key before creation. Reuse it for the same request within the provider's idempotency window. |
-| Cloudflare | Persist a unique `RequestID`. It is the sandbox ID, which you can check with `Status`. The bridge rejects reuse of a deleted ID. |
-| Upstash | Leave `RequestID` empty. Persist a fresh `upstash.CreateOptions.Name` before `CreateWithOptions`. For agents, use [Config.Provision](examples/agent/main.go) to pass the name and outbound headers. Check it with `ResolveName`. The shared create request has no native idempotency key. |
-| Sprites | Persist a fresh `sprites.NewName("hello")` result as `RequestID`. Check it with `ResolveName`. Names must never be reused. The API routes mutations by name, so an ID lookup cannot rule out replacement between lookup and mutation. |
+| Provider | Constructor | Example | Environment |
+|---|---|---|---|
+| Sprites | `sprites.New(token)` | `go run ./examples/sprites` | `SPRITES_TOKEN` |
+| Upstash | `upstash.New(key)` | `go run ./examples/upstash` | `UPSTASH_BOX_API_KEY`, optional `UPSTASH_BOX_BASE_URL` |
+| Munito | `munito.New(key)` | `go run ./examples/munito` | `MUNITO_API_KEY`, optional `MUNITO_ENDPOINT` |
+| Cloudflare | `cloudflare.New(endpoint, token)` | `go run ./examples/cloudflare` | `ENCLAVE_CLOUDFLARE_URL`, `ENCLAVE_CLOUDFLARE_TOKEN` |
 
-Foreground execution captures at most 1 MiB per stream. A nonzero exit code is a result. An absent exit code means the adapter did not observe one. A failed stream can leave partial output, and a failed file write can leave a partial or overwritten file. Closing a local stream only confirms remote termination when the provider says so.
+Cloudflare requires a [deployed bridge](docs/cloudflare-bridge.md). See also [Go pull request tests](docs/pull-requests.md) and the [agent example](examples/agent/main.go) for an existing Sprite.
 
-Use `errors.Is` to check the error category and `errors.As` to inspect `sandbox.Error.Outcome`. `NotDispatched` means the adapter rejected the request locally. `Rejected` means the provider declined it. `Unknown` means the provider may have acted. Reconcile that outcome before retrying a mutation, and do not replay an unknown command automatically. `Confirmed` can accompany incomplete output from a known operation. See the [recovery guarantees](docs/coverage.md#recovery-guarantees) for each provider.
+## Recovery
+
+For durable provisioning, save a fresh name and account information before calling `enclave.New(ctx, provider, name)`. The adapters use the name as a Sprite name, an Upstash box name, a Cloudflare ID or a Munito idempotency key. Check the provider account after uncertain creation. A non-nil box returned with an error may contain only a partial reference. Never reuse a Sprite name. Save `box.Ref()` after successful creation and reconnect with `enclave.Open`. Some providers return a pending sandbox. Check `box.Status(ctx)` before sending work.
+
+Inspect `*enclave.Error` with `errors.As`. Use `Category()` for the failure reason. An `"unknown"` outcome means the remote operation may have happened. Reconcile it before retrying. Never replay uncertain prompts automatically. Coordinate deletion with all active users of the sandbox.
 
 ## Verification
 
-`go test ./...` runs the local suite, compiles the method examples, and checks that they cover the exported client methods. The reference snippets need provider credentials and resource setup to run live. The opt-in conformance tests use `ENCLAVE_LIVE=1` and the environment variables above. Use a dedicated test account or namespace. See [coverage and release gates](docs/coverage.md) for verified behavior and provider gaps.
+Run `go test ./...` and `go test -race ./...`. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.

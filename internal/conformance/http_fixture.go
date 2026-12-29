@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,4 +62,19 @@ func HTTP(t *testing.T, headers http.Header, remaining ...Exchange) Transport {
 			Header: exchange.ResponseHeaders.Clone(), Body: io.NopCloser(body), Request: req,
 		}, nil
 	}
+}
+
+// Serve routes requests made by native constructors to an in-memory handler.
+// Use only in serial tests. Each test package has its own process.
+func Serve(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = Transport(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		resp := rec.Result()
+		resp.Request = req
+		return resp, nil
+	})
 }

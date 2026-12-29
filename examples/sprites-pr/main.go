@@ -3,25 +3,16 @@ package main
 import (
 	"context"
 
-	sandbox "github.com/kelindar/enclave"
-	"github.com/kelindar/enclave/examples/internal/demo"
+	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/examples/internal/prreview"
+	"github.com/kelindar/enclave/internal/demoenv"
 	"github.com/kelindar/enclave/sprites"
 )
 
 func main() {
 	prreview.Main("sprites-pr", func(env demo.Env) prreview.Sandbox {
-		client := demo.ValueOrExit(demo.Sprites(env))
-		var policy sprites.NetworkPolicy
-		for _, host := range prreview.GoModuleHosts() {
-			policy.Rules = append(policy.Rules, sprites.NetworkPolicyRule{Domain: host, Action: "allow"})
-		}
-		return prreview.Sandbox{
-			Provider:      client,
-			RecoveryInput: demo.ValueOrExit(sprites.NewName("enclave-pr")),
-			Configure: func(ctx context.Context, ref sandbox.SandboxRef) error {
-				return client.SetNetworkPolicy(ctx, ref, policy)
-			},
-		}
+		return prreview.Sandbox{Provider: sprites.New(env.Get("SPRITES_TOKEN")), Configure: func(ctx context.Context, box *enclave.Sandbox) error {
+			return sprites.AllowDomains(ctx, box, prreview.GoModuleHosts())
+		}, RecoveryInput: demo.Name()}
 	}, "SPRITES_TOKEN")
 }

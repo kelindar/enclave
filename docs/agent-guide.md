@@ -9,7 +9,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o enclave-eino ./cmd/enclave-ein
 # For ARM64 sandboxes, use GOARCH=arm64.
 ```
 
-For a long-lived service, set `Config.ProcessIdleTimeout` to retain a healthy ACP process between turns of the same session. Subsequent calls on the same `*agent.Client` with unchanged resolved model/MCP configuration and credentials skip harness launch, ACP initialization and native session reload. Session readiness and turn events still run for each request. The SDK releases the process on idle timeout, credential expiration, configuration changes, disconnection, failure, deletion or client shutdown. Sandbox-wide header replacements require provider-confirmed exit of incompatible processes first. Unconfirmed exits block replacement and prompt dispatch across retries on the same client. Replacement is also rejected while another turn is active. A zero timeout preserves per-turn process startup. Use the same client instance for the chat and call `Close()` during service shutdown. Custom `Launch` callbacks should use stable configuration while reuse is enabled.
+Set `agent.Config.IdleTimeout` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, set `ACP: true` and supply `Worker: args`. Eino settings and model injection apply only to Eino workers.
+
+Run `go run ./examples/agent '<sandbox reference JSON>' 'Explain this project'` with an existing Sprite, a preconfigured worker and an exported `SPRITES_TOKEN`. The example writes the session reference to stderr and the result to stdout. It leaves the sandbox intact.
 
 ### Prepare a worker snapshot
 
@@ -25,22 +27,21 @@ The caller builds, owns and retires snapshots. Enclave runs an installed executa
 ```
 
 5. Stop the worker. Keep credentials, gateway bindings, user files, logs, history and service environment variables out of the seed. Check for account-wide header defaults. Create an [Upstash snapshot](https://upstash.com/docs/box/overall/snapshots) with `CreateSnapshot`, save its ID and version, then verify a disposable restore before retiring the seed. Delete the disposable box and seed while retaining the snapshot according to the provider lifecycle. Repeat the smoke test on each target architecture. Roll back by selecting a known compatible snapshot if initialization fails.
-6. Before each restore, persist the provider, account, region and a fresh never-reused box name. In `Config.Provision`, map `opts.RequestID` to the native name as in the [demo](../examples/agent/main.go). Pass the external headers, explicit network policy and desired lifecycle options on every restore. For example, with a configured Upstash client `boxes`, snapshot ID `seed` and hostname `host` use the following callback.
+6. Save a fresh name, provider, region and account before restoring. For Upstash, set immutable gateway headers at creation. Keep header values out of session records. Leave external credentials unset on continuation to preserve the provisioned binding.
 
 ```go
-config.Provision = func(ctx context.Context, opts sandbox.CreateOptions,
-    headers map[string]map[string]string,
-) (sandbox.SandboxRef, error) {
-    return boxes.CreateFromSnapshot(ctx, seed, upstash.RestoreOptions{
-        Name: opts.RequestID, AttachHeaders: headers,
-        NetworkPolicy: &upstash.NetworkPolicy{
-            Mode: "custom", AllowedDomains: []string{host},
-        },
-    })
-}
+provider := upstash.Config{
+    APIKey: key, Snapshot: seed, Headers: headers,
+    AllowedDomains: []string{host},
+}.Provider()
+box, err := enclave.New(ctx, provider, name)
 ```
 
-For the demo, set `ENCLAVE_UPSTASH_SNAPSHOT_ID` and `ENCLAVE_AGENT_ARGV=["/usr/local/bin/enclave-eino"]`. Configure `ENCLAVE_AGENT_MODEL`, `ENCLAVE_AGENT_MODEL_URL` and `ENCLAVE_AGENT_MCP_URL`. For one external bearer on both paths, set `ENCLAVE_AGENT_OUTBOUND_URL` to the HTTPS origin, plus `ENCLAVE_AGENT_OUTBOUND_TOKEN` and `ENCLAVE_AGENT_OUTBOUND_EXPIRES_AT`. Leave the model and MCP token variables empty. Run `go run ./examples/agent -provider upstash -session-file chat.json -chat`. Use a different session file per account and conversation. The demo uses provider network defaults. Apply an explicit policy in production.
+## Internal qualification CLI
+
+The repository also retains a developer CLI for live adapter checks, snapshot recovery, credential rotation and automatic worker uploads. The following commands use that internal harness. Use the [public SDK](../README.md) in applications.
+
+For the demo, set `ENCLAVE_UPSTASH_SNAPSHOT_ID` and `ENCLAVE_AGENT_ARGV=["/usr/local/bin/enclave-eino"]`. Configure `ENCLAVE_AGENT_MODEL`, `ENCLAVE_AGENT_MODEL_URL` and `ENCLAVE_AGENT_MCP_URL`. For one external bearer on both paths, set `ENCLAVE_AGENT_OUTBOUND_URL` to the HTTPS origin, plus `ENCLAVE_AGENT_OUTBOUND_TOKEN` and `ENCLAVE_AGENT_OUTBOUND_EXPIRES_AT`. Leave the model and MCP token variables empty. Run `go run ./internal/qualification/agent -provider upstash -session-file chat.json -chat`. Use a different session file per account and conversation. The demo uses provider network defaults. Apply an explicit policy in production.
 
 A missing restore response leaves creation uncertain. Use `ResolveName` in the original account and region with the exact saved name. Preserve the pending record on absence, ambiguity or provider errors. On a match, persist the immutable ID. A recovered box alone gives no evidence of prompt execution. Only delete a confirmed resource. If deletion loses its response, check status by ID before clearing the record.
 
@@ -55,7 +56,7 @@ ENCLAVE_AGENT_MODEL_TOKEN=your-token
 ENCLAVE_AGENT_MODEL_EXPIRES_AT=2030-01-01T00:00:00Z
 ```
 
-Start the [interactive demo](../examples/agent/main.go) with `go run ./examples/agent -chat -provider sprites`. Each line sends one turn. The first message creates the sandbox. Follow-ups reuse its session and send the saved conversation history.
+Start the [interactive demo](../internal/qualification/agent/main.go) with `go run ./internal/qualification/agent -chat -provider sprites`. Each line sends one turn. The first message creates the sandbox. Follow-ups reuse its session and send the saved conversation history.
 
 ```text
 You> Remember that our project is named Juniper.
@@ -69,22 +70,22 @@ With `ENCLAVE_AGENT_ARGV` empty, interactive mode builds the Eino worker locally
 
 ### Batch prompts
 
-Run the [agent example](../examples/agent/main.go) with the preinstalled Eino worker and your configured model and MCP endpoints. The example reads `.env`. With `-session-file`, it records the recovery input before provisioning, saves the sandbox as soon as creation is confirmed, saves the session before dispatch and updates history after each turn.
+Run the [agent example](../internal/qualification/agent/main.go) with the preinstalled Eino worker and your configured model and MCP endpoints. The example reads `.env`. With `-session-file`, it records the recovery input before provisioning, saves the sandbox as soon as creation is confirmed, saves the session before dispatch and updates history after each turn.
 
 ```sh
 # ENCLAVE_AGENT_ARGV must name the remote executable and optional arguments.
-go run ./examples/agent -provider sprites -session-file chat.json 'Explain this project' 'Summarize your previous answer'
-go run ./examples/agent -provider sprites -session-file chat.json 'Continue the saved chat'
-go run ./examples/agent -provider sprites -session-file chat.json -delete
+go run ./internal/qualification/agent -provider sprites -session-file chat.json 'Explain this project' 'Summarize your previous answer'
+go run ./internal/qualification/agent -provider sprites -session-file chat.json 'Continue the saved chat'
+go run ./internal/qualification/agent -provider sprites -session-file chat.json -delete
 ```
 
 Run multiple prompt arguments in one invocation to exercise warm process reuse. `-idle-timeout=0` selects cold continuation; `-cancel-after=2s` requests cancellation on the last turn, and `-delete-after` deletes the sandbox only if at least one turn ran and every turn completed and was saved successfully. A failed delete keeps the session file. Optional `ENCLAVE_AGENT_NEXT_MODEL_*`, `ENCLAVE_AGENT_NEXT_MCP_*`, and `ENCLAVE_AGENT_NEXT_OUTBOUND_*` credentials take effect on the third prompt. `ENCLAVE_AGENT_OUTBOUND_*` selects provider-controlled external injection; Cloudflare supports replacement with confirmed retirement, while Upstash preserves its creation-time binding.
 
-Run `go test -v ./examples/agent -run TestAgentDemo` to verify that the demo passes caller-owned history, replacement credentials and session references across turns, persists its state, and requests cancellation. The SDK and live Eino tests cover ACP transport, credential rotation and process reuse.
+Run `go test -v ./internal/qualification/agent -run TestAgentDemo` to verify that the demo passes caller-owned history, replacement credentials and session references across turns, persists its state, and requests cancellation. The SDK and live Eino tests cover ACP transport, credential rotation and process reuse.
 
 Run `go test -v ./cmd/enclave-eino -run TestWorkerProcess` for the real ACP worker subprocess with local mock inference and MCP gateways. It exercises streaming, MCP tool calls, text and image attachments, ordered structured history, cold continuation, cancellation and an unauthorized model response. This test needs loopback HTTP access and uses fixture tokens only.
 
-Export your provider credentials and run `ENCLAVE_LIVE=1 go test ./agent -run '^TestLiveEino$' -v` to run the actual Eino worker in disposable provider sandboxes using authenticated HTTPS fixtures hosted in the sandbox itself. The test installs its own architecture-matched binaries, verifies warm reuse, caller history and cold continuation with rotated credentials, and deletes the test sandboxes. No model or external MCP account is needed. Current [live qualification results](coverage.md#live-eino-qualification--2026-12-24-utc) cover Upstash and Sprites.
+Export your provider credentials and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v` to run the actual Eino worker in disposable provider sandboxes using authenticated HTTPS fixtures hosted in the sandbox itself. The test installs its own architecture-matched binaries, verifies warm reuse, caller history and cold continuation with rotated credentials, and deletes the test sandboxes. No model or external MCP account is needed. Current [live qualification results](coverage.md#live-eino-qualification--2026-12-24-utc) cover Upstash and Sprites.
 
 The `-session-file` flag chooses the local reference and history file. Only complete turns enter `History`. Cancelled, truncated or failed turns with returned messages are retained in `Interrupted` for inspection and excluded from subsequent prompts. A saved file from an older example with a trailing unfinished tool group is reconciled on continuation. `-cwd` selects the remote working directory. Keep the same provider, worker and working directory for continuation. `-delete` explicitly destroys the saved sandbox. If you configure a model token or MCP token, its corresponding `EXPIRES_AT` value must be an absolute RFC3339 timestamp. Reuse valid tokens or supply a replacement on a later invocation. A caller-provided `CredentialSource` can perform the equivalent check without regenerating credentials on each turn.
 
@@ -100,26 +101,4 @@ If creation was interrupted, rerun with the same provider, account and session f
 
 ## Pre-release API changes
 
-- Use `agent.EinoLaunch(command)` for an installed worker. Custom launch functions now use `agent.Launch{Start: fn}`. An optional `Validate` function runs before credentials or provisioning. Set `Eino: true` and use `agent.ModelConfig.ValidateEino` for a custom Eino installer. Older workers without Eino wire metadata must be rebuilt. An empty model uses worker settings. Otherwise supply a name and HTTP(S) endpoint. Credential delivery requires HTTPS.
-- Clear `Request.Create` on continuation. Combine history only when `Run` succeeded and the stop reason permits it. For example, with the caller's existing history and the returned result:
-
-```go
-if err == nil && result.Complete() {
-    next := append(history, result.Messages...)
-    if err := agent.ValidateHistory(next); err != nil {
-        return err
-    }
-    history = next
-}
-```
-
-- `Cancel` requests cancellation and returns immediately. Code that previously waited for confirmation should call `CancelAndWait` outside the callback. Inside a synchronous handler you can stop before dispatch with the following pattern. Inspect the eventual `Run` error and stop reason.
-
-```go
-if event.Type == agent.SessionReady && shouldStop {
-    return client.Cancel(ctx, *event.Session)
-}
-```
-
-- `DeleteSandbox` returns `sandbox.ErrConflict` if this client is already deleting the sandbox or running a turn there. Coordinate other clients separately. Closing a client leaves the sandbox intact.
-- Replace Sprites `Chmod` and `Chown` with `ChmodFile` and `ChownFile`. The options variants are unchanged.
+See the [public API migration guide](api.md).
