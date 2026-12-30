@@ -25,14 +25,14 @@ func Run(ctx context.Context, chat Chat, session *agent.Session, id string, inpu
 	if id == "" || history == nil {
 		return agent.Result{}, errors.New("execution ID and chat history are required")
 	}
-	result, err := session.Turn(ctx, agent.Turn{ID: id, Input: input, History: history}, agent.OnEvent(func(event agent.Event) error {
+	result, err := session.Turn(ctx, agent.Turn{ID: id, Input: input, History: history}, func(event agent.Event) error {
 		if event.Type == agent.SessionReady {
 			if err := chat.SaveSession(ctx, *event.Session); err != nil {
 				return err
 			}
 		}
 		return chat.Publish(ctx, event)
-	}))
+	})
 	if err != nil || !result.Complete() {
 		return result, err
 	}

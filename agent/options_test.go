@@ -17,11 +17,15 @@ func TestOptions(t *testing.T) {
 	var o options
 	for _, apply := range []Option{
 		WithWorker("worker", "--flag"), WithDir("/app"),
-		WithModelURL("https://example.org"), WithModelAuth(auth), WithModel("m"),
-		WithTemperature(0), WithMaxSteps(7), WithInstructions("test"), WithLocalTools("shell"),
-		WithIdleTimeout(time.Minute), WithMinimumTokenValidity(time.Second),
-		WithMCP(MCPServer{Auth: auth}), WithPermission(func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-			return acp.RequestPermissionResponse{}, nil
+		WithModel("m"),
+		WithInstructions("test"), WithLocalTools("shell"),
+		WithMCP(MCPServer{Auth: auth}),
+		WithSettings(Settings{
+			ModelURL: "https://example.org", ModelAuth: auth, Temperature: new(float32(0)), MaxSteps: 7,
+			IdleTimeout: time.Minute, MinimumTokenValidity: time.Second,
+			Permission: func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+				return acp.RequestPermissionResponse{}, nil
+			},
 		}),
 	} {
 		apply(&o)
@@ -39,6 +43,13 @@ func TestOptions(t *testing.T) {
 	require.Equal(t, []string{"shell"}, o.req.Settings.LocalTools)
 	require.Equal(t, time.Minute, o.client.ProcessIdleTimeout)
 	require.Equal(t, time.Second, o.client.MinimumTokenValidity)
+	WithSettings(Settings{MaxSteps: 2})(&o)
+	require.Equal(t, 2, o.req.Settings.MaxSteps)
+	require.Nil(t, o.req.Settings.Temperature)
+	require.Nil(t, o.req.Permission)
+	require.Zero(t, o.client.ProcessIdleTimeout)
+	require.Equal(t, runner.ModelConfig{Name: "m"}, o.req.Model)
+	require.Equal(t, "test", o.req.Settings.Instructions)
 	require.Nil(t, o.req.Outbound)
 	WithOutbound(auth)(&o)
 	require.Equal(t, runner.External, o.req.Outbound[0].Delivery)
@@ -77,10 +88,10 @@ func TestModelDefaults(t *testing.T) {
 	require.Equal(t, map[string]string{"ENCLAVE_MODEL_NAME": "fixture"}, p.command.Env)
 	_, err = Create(box, WithACP("agent"), WithModel("fixture"))
 	require.ErrorIs(t, err, driver.ErrUnsupported)
-	_, err = Create(box, WithModel("m"), WithModelAuth(Credential{Token: func(context.Context) (string, time.Time, error) {
+	_, err = Create(box, WithModel("m"), WithSettings(Settings{ModelAuth: Credential{Token: func(context.Context) (string, time.Time, error) {
 		t.Fatal("must not resolve credentials without an endpoint")
 		return "", time.Time{}, nil
-	}}))
+	}}}))
 	require.ErrorIs(t, err, driver.ErrInvalid)
 	_, err = Create(box, nil)
 	require.ErrorIs(t, err, driver.ErrInvalid)

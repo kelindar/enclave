@@ -32,19 +32,30 @@ func WithACP(argv ...string) Option {
 	return func(o *options) { o.cmd.Argv, o.generic = argv, true }
 }
 
-// WithModel selects a model on the worker's configured endpoint or WithModelURL.
+// WithModel selects a model on the worker's configured endpoint or Settings.ModelURL.
 func WithModel(name string) Option {
 	return func(o *options) { o.req.Model.Name = name }
 }
 
-// WithModelURL selects an OpenAI-compatible endpoint for WithModel.
-func WithModelURL(url string) Option {
-	return func(o *options) { o.req.Model.BaseURL = url }
+// Settings groups optional model, turn and worker controls.
+type Settings struct {
+	ModelURL             string     // OpenAI-compatible endpoint for WithModel.
+	ModelAuth            Credential // Requires an explicit ModelURL.
+	Temperature          *float32   // nil uses the model default. Use new(float32(0)) for zero.
+	MaxSteps             int
+	Permission           func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
+	IdleTimeout          time.Duration // Zero starts a fresh worker per turn.
+	MinimumTokenValidity time.Duration
 }
 
-// WithModelAuth binds a credential to an explicit model URL.
-func WithModelAuth(auth Credential) Option {
-	return func(o *options) { o.req.Model.Auth = auth.binding() }
+// WithSettings replaces all advanced settings, leaving other options intact.
+func WithSettings(s Settings) Option {
+	return func(o *options) {
+		o.req.Model.BaseURL, o.req.Model.Auth = s.ModelURL, s.ModelAuth.binding()
+		o.req.Settings.Temperature, o.req.Settings.MaxSteps = s.Temperature, s.MaxSteps
+		o.req.Permission = s.Permission
+		o.client.ProcessIdleTimeout, o.client.MinimumTokenValidity = s.IdleTimeout, s.MinimumTokenValidity
+	}
 }
 
 // WithInstructions sets the worker's system instructions.
@@ -55,16 +66,6 @@ func WithInstructions(text string) Option {
 // WithLocalTools enables the listed tools in the sandbox. None are enabled by default.
 func WithLocalTools(names ...string) Option {
 	return func(o *options) { o.req.Settings.LocalTools = names }
-}
-
-// WithMaxSteps limits the number of agent steps per turn.
-func WithMaxSteps(n int) Option {
-	return func(o *options) { o.req.Settings.MaxSteps = n }
-}
-
-// WithTemperature sets the model temperature, including an explicit zero.
-func WithTemperature(t float32) Option {
-	return func(o *options) { o.req.Settings.Temperature = &t }
 }
 
 // WithMCP adds servers and their endpoint credentials.
@@ -86,19 +87,4 @@ func WithOutbound(credentials ...Credential) Option {
 			o.req.Outbound[i] = c.binding()
 		}
 	}
-}
-
-// WithPermission handles worker permission requests.
-func WithPermission(fn func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)) Option {
-	return func(o *options) { o.req.Permission = fn }
-}
-
-// WithIdleTimeout reuses the worker between turns. Zero disables reuse.
-func WithIdleTimeout(d time.Duration) Option {
-	return func(o *options) { o.client.ProcessIdleTimeout = d }
-}
-
-// WithMinimumTokenValidity sets the required remaining lifetime of each token.
-func WithMinimumTokenValidity(d time.Duration) Option {
-	return func(o *options) { o.client.MinimumTokenValidity = d }
 }

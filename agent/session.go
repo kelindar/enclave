@@ -83,22 +83,17 @@ func connect(box *enclave.Sandbox, ref *Ref, opts []Option) (*Session, error) {
 // Ref includes the session ID once SessionReady has been emitted.
 func (s *Session) Ref() Ref { return s.session.Ref() }
 
-// OnEvent receives ordered updates. Returning an error at SessionReady prevents dispatch.
-type OnEvent func(Event) error
-
 // Run sends a text prompt. Omit the handler to discard events.
-func (s *Session) Run(ctx context.Context, prompt string, handlers ...OnEvent) (Result, error) {
+func (s *Session) Run(ctx context.Context, prompt string, handlers ...func(Event) error) (Result, error) {
 	return s.Turn(ctx, Turn{Input: []acp.ContentBlock{acp.TextBlock(prompt)}}, handlers...)
 }
 
 // Turn accepts attachments and caller-owned history. Handlers run in order
-// until one fails. Keep inputs and returned messages immutable.
-func (s *Session) Turn(ctx context.Context, t Turn, handlers ...OnEvent) (Result, error) {
+// until one fails. An error at SessionReady prevents dispatch.
+// Keep inputs and returned messages immutable.
+func (s *Session) Turn(ctx context.Context, t Turn, handlers ...func(Event) error) (Result, error) {
 	req := s.defaults
 	req.TurnID, req.Input, req.History = t.ID, t.Input, t.History
-	if len(handlers) == 0 {
-		return s.session.Run(ctx, req, nil)
-	}
 	return s.session.Run(ctx, req, func(e Event) error {
 		for _, handle := range handlers {
 			if handle == nil {

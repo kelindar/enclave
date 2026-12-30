@@ -14,11 +14,13 @@ Replace `agent.New(box, agent.Config{})` with `agent.Create(box)`. Pass the same
 |---|---|
 | Worker, directory | `WithWorker(argv...)`, `WithDir(path)` |
 | Generic ACP worker | `WithACP(argv...)` |
-| Model name, URL, credentials | `WithModel(name)`, `WithModelURL(url)`, `WithModelAuth(credential)` |
+| Model name | `WithModel(name)` |
 | Instructions and tools | `WithInstructions(text)`, `WithLocalTools(names...)`, `WithMCP(servers...)` |
-| Turn limits and sampling | `WithMaxSteps(n)`, `WithTemperature(t)` |
-| Permissions and outbound headers | `WithPermission(fn)`, `WithOutbound(credentials...)` |
-| Reuse and credentials | `WithIdleTimeout(d)`, `WithMinimumTokenValidity(d)` |
+| Outbound headers | `WithOutbound(credentials...)` |
+
+Group advanced settings in one `agent.WithSettings(agent.Settings{...})`. The last settings value replaces the previous one. Set `ModelURL` and `ModelAuth` together when supplying credentials. Set `MaxSteps`, `Temperature`, `Permission`, `IdleTimeout` and `MinimumTokenValidity` as needed. See the [worker example](agent-guide.md#model-and-tools).
+
+For streaming files, replace `box.File(path).Read(ctx, dst)` with `box.Download(ctx, path, dst)` and `box.File(path).Write(ctx, src)` with `box.Upload(ctx, path, src)`. Pass event callbacks directly as `func(agent.Event) error`.
 
 Driver constructors now accept variadic options. Replace `munito.Config{...}.Provider()` and `upstash.Config{...}.Provider()` with `munito.New(key, opts...)` and `upstash.New(key, opts...)`. Existing positional constructor calls still work.
 
@@ -34,11 +36,11 @@ Each provider is now a separate Go module. Change imports from `github.com/kelin
 | Repeated provider calls with a saved reference | `enclave.Open(ctx, provider, ref)` once, then methods on the box |
 | `client.Exec(ctx, ref, cmd)` | `box.Exec(ctx, cmd)` for direct arguments or `box.Run(ctx, script)` for trusted shell text |
 | `client.ExecStream(ctx, ref, cmd, out, diag)` | Set `cmd.Stdout` and `cmd.Stderr`, then call `box.Exec(ctx, cmd)` |
-| `ReadFile`, `WriteFile` | `box.File(path).Read(ctx, dst)`, `box.File(path).Write(ctx, src)` for streams or `Read`, `Write` for bytes |
+| `ReadFile`, `WriteFile` | `box.Download(ctx, path, dst)`, `box.Upload(ctx, path, src)` for streams or `Read`, `Write` for bytes |
 | `OpenProcess`, `OpenTerminal` | `box.Start(ctx, cmd)`, `box.Terminal(ctx, cmd)` |
 | Process and terminal capability assertions | Save a nonempty `ID()`, then call `box.Attach` or `box.AttachTerminal`. Check for the `"unsupported"` category. |
 | `agent.Client` with per-request targeting | `agent.Create(box, opts...)` or `agent.Open(box, saved, opts...)` |
-| `agent.Request` | `session.Run(ctx, prompt)` or `session.Turn(ctx, turn, agent.OnEvent(emit))` |
+| `agent.Request` | `session.Run(ctx, prompt)` or `session.Turn(ctx, turn, emit)` |
 | `agent.SessionRef` | `agent.Ref` from `session.Ref()` or the ready event |
 | `Cancel`, `CancelAndWait` | Cancel the context. Wait for the running call to return outside its callback. |
 | `client.DeleteSandbox(ctx, ref)` | Finish active turns, close the session, then call `box.Delete(ctx)` |
@@ -64,7 +66,7 @@ For a chat service, use the durable transcript as the authority. Bind the saved 
 
 ## Changes since the first revision of PR #1
 
-The [runner example](../internal/qualification/chatrunner/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials with `WithModelAuth` and server credentials on each `MCPServer`. The default worker is `enclave-eino`. Use `WithWorker(argv...)` to override it.
+The [runner example](../internal/qualification/chatrunner/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials with `Settings.ModelAuth` and server credentials on each `MCPServer`. The default worker is `enclave-eino`. Use `WithWorker(argv...)` to override it.
 
 `agent.Event` carries all updates. Compare `event.Type` with `agent.SessionReady` when persisting identity. The other event values are `session.update`, `permission.requested`, `permission.resolved`, `turn.completed` and `turn.failed`. Read tool progress from `event.Tool`. Permission decisions still use the synchronous permission callback.
 
@@ -78,15 +80,15 @@ The baseline is commit `9e0a0b1`, before PR #1. The count includes exported pack
 
 | Package | Before PR | Previous revision | Now | Fields before PR | Fields now |
 |---|---:|---:|---:|---:|---:|
-| root | 78 | 63 | 37 | 21 | 23 |
-| agent | 48 | 29 | 33 | 59 | 26 |
+| root | 78 | 63 | 35 | 21 | 23 |
+| agent | 48 | 29 | 27 | 59 | 33 |
 | cloudflare | 58 | 1 | 3 | 41 | 0 |
 | munito | 71 | 3 | 7 | 131 | 0 |
 | sprites | 107 | 2 | 5 | 112 | 0 |
 | upstash | 101 | 3 | 8 | 128 | 0 |
-| **Total** | **463** | **101** | **93** | **492** | **49** |
+| **Total** | **463** | **101** | **85** | **492** | **56** |
 
-The current API has 93 exported names and 49 fields. The options replace configuration fields with named functions.
+The current API has 85 exported names and 56 fields.
 
 <details>
 <summary>root</summary>
@@ -97,7 +99,7 @@ The current API has 93 exported names and 49 fields. The options replace configu
 
 **After**
 
-`Command`, `Create`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `File`, `File.Read`, `File.Write`, `Open`, `Option`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Close`, `Sandbox.Delete`, `Sandbox.Exec`, `Sandbox.File`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Write`, `Status`, `WithDeleteOnClose`, `WithName`
+`Command`, `Create`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `Open`, `Option`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Close`, `Sandbox.Delete`, `Sandbox.Download`, `Sandbox.Exec`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Upload`, `Sandbox.Write`, `Status`, `WithDeleteOnClose`, `WithName`
 
 </details>
 
@@ -110,7 +112,7 @@ The current API has 93 exported names and 49 fields. The options replace configu
 
 **After**
 
-`Create`, `Credential`, `Event`, `MCPServer`, `OnEvent`, `Open`, `Option`, `Ref`, `Result`, `Result.Complete`, `Result.Text`, `Session`, `Session.Close`, `Session.Ref`, `Session.Run`, `Session.Turn`, `SessionReady`, `Turn`, `WithACP`, `WithDir`, `WithIdleTimeout`, `WithInstructions`, `WithLocalTools`, `WithMCP`, `WithMaxSteps`, `WithMinimumTokenValidity`, `WithModel`, `WithModelAuth`, `WithModelURL`, `WithOutbound`, `WithPermission`, `WithTemperature`, `WithWorker`
+`Create`, `Credential`, `Event`, `MCPServer`, `Open`, `Option`, `Ref`, `Result`, `Result.Complete`, `Result.Text`, `Session`, `Session.Close`, `Session.Ref`, `Session.Run`, `Session.Turn`, `SessionReady`, `Settings`, `Turn`, `WithACP`, `WithDir`, `WithInstructions`, `WithLocalTools`, `WithMCP`, `WithModel`, `WithOutbound`, `WithSettings`, `WithWorker`
 
 </details>
 

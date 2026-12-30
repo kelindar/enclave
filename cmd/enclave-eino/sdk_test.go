@@ -102,7 +102,7 @@ func TestChatRunnerDisconnect(t *testing.T) {
 	box, err := enclave.Open(t.Context(), sandbox.Configure(p, nil, nil), enclave.Ref{Provider: "local", ID: "test"})
 	require.NoError(t, err)
 	c, err := agent.Create(box,
-		agent.WithDir(t.TempDir()), agent.WithIdleTimeout(time.Minute),
+		agent.WithDir(t.TempDir()), agent.WithSettings(agent.Settings{IdleTimeout: time.Minute}),
 		agent.WithLocalTools("shell"),
 		agent.WithMCP(agent.MCPServer{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Type: "http", Name: "fixture", Url: server.URL + "/mcp"}}}),
 	)

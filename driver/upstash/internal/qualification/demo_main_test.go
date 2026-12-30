@@ -21,9 +21,6 @@ func Example_upstash_files() {
 	demo.Check(c.RenameFile(ctx, ref, "tmp/old", "tmp/new"))
 	demo.Check(c.RemoveFile(ctx, ref, "tmp", true))
 	demo.Check(c.UpdateNetworkPolicy(ctx, ref, upstash.NetworkPolicy{Mode: "deny-all"}))
-	_ = demo.Must(c.CreatePreview(ctx, ref, upstash.PreviewOptions{Port: 8080}))
-	_ = demo.Must(c.ListPreviews(ctx, ref))
-	demo.Check(c.DeletePreview(ctx, ref, 8080))
 	demo.Check(c.WriteBase64File(ctx, ref, "blob", io.LimitReader(os.Stdin, 1<<20)))
 	demo.Check(c.ReadBase64File(ctx, ref, "blob", io.Discard))
 }
@@ -45,8 +42,6 @@ func Example_upstash_nativeExecutionAndTerminal() {
 	defer func() { demo.Check(c.Delete(ctx, ref)) }()
 	demo.Must(demo.WaitForProvisioning(ctx, c, ref))
 	cmd := sandbox.Command{Argv: []string{"printf", "hello"}}
-	demo.Must(c.ExecBuffered(ctx, ref, cmd))
-	demo.Must(c.ExecCombinedStream(ctx, ref, cmd, io.Discard, io.Discard))
 	demo.Must(c.ExecStream(ctx, ref, cmd, io.Discard, io.Discard))
 	term := demo.Must(c.OpenTerminal(ctx, ref, sandbox.Command{Argv: []string{"sh"}}))
 	defer func() { demo.Check(term.Close()) }()

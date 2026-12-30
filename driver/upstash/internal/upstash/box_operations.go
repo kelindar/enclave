@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -118,44 +117,6 @@ func validatePolicy(policy *NetworkPolicy) error {
 		}
 	}
 	return httpwire.Invalid("validate Upstash network policy")
-}
-
-type PreviewOptions struct {
-	Port        uint16 `json:"port"`
-	BearerToken *bool  `json:"bearer_token,omitempty"`
-	BasicAuth   *bool  `json:"basic_auth,omitempty"`
-}
-type Preview struct {
-	URL      string `json:"url"`
-	Port     uint16 `json:"port"`
-	Token    string `json:"token,omitempty"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
-}
-type PreviewInfo struct {
-	ID          string `json:"id"`
-	Port        uint16 `json:"port"`
-	URL         string `json:"url"`
-	CreatedAt   int64  `json:"created_at"`
-	BasicAuth   bool   `json:"basic_auth"`
-	BearerToken bool   `json:"bearer_token"`
-}
-
-func (c *Client) CreatePreview(ctx context.Context, ref sandbox.SandboxRef, opts PreviewOptions) (Preview, error) {
-	return boxValue[Preview](c, ctx, http.MethodPost, previewRoute(ref, opts.Port), opts)
-}
-func (c *Client) ListPreviews(ctx context.Context, ref sandbox.SandboxRef) ([]PreviewInfo, error) {
-	response, err := boxValue[struct {
-		Previews []PreviewInfo `json:"previews"`
-	}](c, ctx, http.MethodGet, boxRoute(ref).Append("/preview"), nil)
-	return response.Previews, err
-}
-func (c *Client) DeletePreview(ctx context.Context, ref sandbox.SandboxRef, port uint16) error {
-	return c.doJSON(ctx, http.MethodDelete, previewRoute(ref, port).Append("/"+strconv.Itoa(int(port))), nil, nil)
-}
-func previewRoute(ref sandbox.SandboxRef, port uint16) route {
-	check := (route{}).RejectIf(port == 0, "validate Upstash preview port", "")
-	return boxRoute(ref, check.Err).Append("/preview")
 }
 
 type route = httpwire.Route

@@ -170,10 +170,10 @@ func commandError(result Result, err error) error {
 	}
 }
 
-// Read loads a file into memory. Use File for large files.
+// Read loads a file into memory. Use Download for large files.
 func (b *Sandbox) Read(ctx context.Context, path string) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := b.File(path).Read(ctx, &buf); err != nil {
+	if err := b.Download(ctx, path, &buf); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -181,7 +181,7 @@ func (b *Sandbox) Read(ctx context.Context, path string) ([]byte, error) {
 
 // Write uploads data synchronously.
 func (b *Sandbox) Write(ctx context.Context, path string, data []byte) error {
-	return b.File(path).Write(ctx, bytes.NewReader(data))
+	return b.Upload(ctx, path, bytes.NewReader(data))
 }
 
 // Status queries the current state without resuming the sandbox.
@@ -189,21 +189,12 @@ func (b *Sandbox) Status(ctx context.Context) (Status, error) {
 	return driver.ProviderOf(b).Status(ctx, b.ref)
 }
 
-// File selects a remote path for streaming transfers. No open or close is required.
-func (b *Sandbox) File(path string) File { return File{b, path} }
-
-// File streams data without buffering the entire file in memory.
-type File struct {
-	box  *Sandbox
-	path string
+// Upload streams src to path. Failure may leave a partial file.
+func (b *Sandbox) Upload(ctx context.Context, path string, src io.Reader) error {
+	return driver.ProviderOf(b).WriteFile(ctx, b.ref, path, src)
 }
 
-// Write uploads src synchronously. Failure may leave a partial file.
-func (f File) Write(ctx context.Context, src io.Reader) error {
-	return driver.ProviderOf(f.box).WriteFile(ctx, f.box.ref, f.path, src)
-}
-
-// Read copies the file to dst synchronously.
-func (f File) Read(ctx context.Context, dst io.Writer) error {
-	return driver.ProviderOf(f.box).ReadFile(ctx, f.box.ref, f.path, dst)
+// Download streams path to dst without buffering the entire file.
+func (b *Sandbox) Download(ctx context.Context, path string, dst io.Writer) error {
+	return driver.ProviderOf(b).ReadFile(ctx, b.ref, path, dst)
 }

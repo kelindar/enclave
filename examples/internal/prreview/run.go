@@ -122,7 +122,7 @@ func stageSource(ctx context.Context, client *enclave.Sandbox, source openSource
 		return false, err
 	}
 	defer body.Close()
-	if err := client.File(archive).Write(ctx, body); err != nil {
+	if err := client.Upload(ctx, archive, body); err != nil {
 		return false, fmt.Errorf("upload source archive: %w", err)
 	}
 	setup, err := client.Exec(ctx, enclave.Command{Argv: []string{

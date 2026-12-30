@@ -9,7 +9,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o enclave-eino ./cmd/enclave-ein
 # For ARM64 sandboxes, use GOARCH=arm64.
 ```
 
-Use `agent.WithIdleTimeout(time.Minute)` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, use `agent.WithACP(args...)`. Eino settings and model injection apply only to Eino workers.
+Use `agent.WithSettings(agent.Settings{IdleTimeout: time.Minute})` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, use `agent.WithACP(args...)`. Eino settings and model injection apply only to Eino workers.
 
 Run `go run ./examples/agent '<sandbox reference JSON>' 'Explain this project'` with an existing Sprite, a preconfigured worker and an exported `SPRITES_TOKEN`. The example writes the session reference to stderr and the result to stdout. It leaves the sandbox intact.
 
@@ -20,19 +20,21 @@ Run `go run ./examples/agent '<sandbox reference JSON>' 'Explain this project'` 
 ```go
 opts := []agent.Option{
     agent.WithModel(name),
-    agent.WithModelURL("https://gateway.example/v1"),
-    agent.WithModelAuth(agent.Credential{Token: token}),
     agent.WithInstructions("Run the tests before editing."),
     agent.WithLocalTools("shell"),
-    agent.WithMaxSteps(10),
-    agent.WithTemperature(0),
+    agent.WithSettings(agent.Settings{
+        ModelURL:    "https://gateway.example/v1",
+        ModelAuth:   agent.Credential{Token: token},
+        MaxSteps:    10,
+        Temperature: new(float32(0)),
+    }),
 }
 session, err := agent.Create(box, opts...)
 ```
 
 `token` has signature `func(context.Context) (string, time.Time, error)`. Set `External: true` to inject it through a supported provider. Use `agent.WithMCP(agent.MCPServer{Server: server, Auth: auth})` for MCP credentials. Additional `agent.WithOutbound(credentials...)` bindings use provider injection. Calling `agent.WithOutbound()` explicitly clears the additional bindings. Omit the option to leave them unspecified.
 
-Pass the same options to `agent.Open(box, saved, opts...)` when resuming a conversation. For Eino, send the saved transcript on the first resumed turn using `session.Turn`. Use `agent.OnEvent(handler)` on either `Run` or `Turn` to observe events. Handlers run in order and stop on the first error.
+Pass the same options to `agent.Open(box, saved, opts...)` when resuming a conversation. For Eino, send the saved transcript on the first resumed turn using `session.Turn`. Pass a `func(agent.Event) error` directly to `Run` or `Turn` to observe events. Handlers run in order and stop on the first error.
 
 ## Prepare a worker snapshot
 

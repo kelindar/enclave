@@ -187,7 +187,7 @@ status is unknown. With no writers, `Exec` captures up to 1 MiB per stream.
 With one writer, it discards the other stream.
 
 Use `box.Read` and `box.Write` for small files. Stream larger transfers
-with `box.File(path).Read(ctx, dst)` and `box.File(path).Write(ctx, src)`.
+with `box.Download(ctx, path, dst)` and `box.Upload(ctx, path, src)`.
 Transfers can be partial.
 
 `box.Start` opens a process. Drain stdout and stderr concurrently, close
@@ -227,13 +227,13 @@ session, err := agent.Create(box, opts...)
 ```
 
 `result.Text()` joins the text blocks in order. Use `result.Output` for
-attachments and other content. For streaming, pass `agent.OnEvent(onEvent)`
+attachments and other content. For streaming, pass `onEvent`
 after the prompt. Save the reference synchronously at `agent.SessionReady`.
 Returning an error at that point prevents dispatch. Cancel a turn through its context.
 Closing a session releases the worker connection and leaves the sandbox intact.
 
 `Run` keeps completed turns in memory. To own the transcript, use
-`session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, agent.OnEvent(onEvent))`.
+`session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, onEvent)`.
 Save the returned delta once when `err == nil && result.Complete()`.
 Keep retained messages immutable.
 
