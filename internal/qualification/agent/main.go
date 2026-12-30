@@ -19,9 +19,7 @@ import (
 	"github.com/kelindar/enclave/internal/agent"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
-	"github.com/kelindar/enclave/internal/munito"
 	"github.com/kelindar/enclave/internal/qualification/demo"
-	"github.com/kelindar/enclave/internal/upstash"
 )
 
 func main() { demo.ExitOnError(run()) }
@@ -429,39 +427,4 @@ func saveState(file string, state savedState) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), file)
-}
-
-func providerClient(name string, env demo.Env) (agent.Provider, agent.Provision, error) {
-	switch name {
-	case "upstash":
-		p, err := newUpstash(env)
-		if err != nil {
-			return nil, nil, err
-		}
-		return p, func(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-			if snapshot := env.Get("ENCLAVE_UPSTASH_SNAPSHOT_ID"); snapshot != "" {
-				return p.CreateFromSnapshot(ctx, snapshot, upstash.RestoreOptions{Name: opts.RequestID, AttachHeaders: headers})
-			}
-			return p.CreateWithOptions(ctx, upstash.CreateOptions{Name: opts.RequestID, Runtime: "node", AttachHeaders: headers})
-		}, nil
-	case "sprites":
-		p, err := newSprites(env)
-		return p, nil, err
-	case "cloudflare":
-		p, err := newCloudflare(env)
-		return p, nil, err
-	case "munito":
-		p, err := newMunito(env)
-		if err != nil {
-			return nil, nil, err
-		}
-		return p, func(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-			if len(headers) > 0 {
-				return sandbox.SandboxRef{}, sandbox.ErrUnsupported
-			}
-			return p.CreateWithOptions(ctx, munito.CreateOptions{RequestID: opts.RequestID, Template: "agent", Metadata: map[string]string{recoveryLabel: opts.RequestID}, Persistent: new(true), Internet: new(true)})
-		}, nil
-	default:
-		return nil, nil, errors.New("unknown sandbox provider")
-	}
 }

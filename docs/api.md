@@ -2,6 +2,8 @@
 
 The root package is now `enclave`. The module path is unchanged. This release breaks source compatibility. Keep existing serialized workspace and conversation references.
 
+Each provider is now a separate Go module. Change imports from `github.com/kelindar/enclave/<provider>` to `github.com/kelindar/enclave/driver/<provider>` for `cloudflare`, `munito`, `sprites` and `upstash`. Run `go mod tidy` after updating imports. The move keeps the package names and constructors. The old paths have been removed.
+
 | Previous call or type | New application code |
 |---|---|
 | `sprites.New(sprites.Config{Token: token})` and `client.Create(ctx, opts)` | `box, err := enclave.New(ctx, sprites.New(token))` |

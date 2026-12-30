@@ -11,7 +11,7 @@ The fifth Sprite ran the current Eino worker with sandbox-local HTTPS model and 
 The test uploaded a worker built from source and used internal fixture tokens. External credential isolation, Fly Connectors, caller-owned snapshots and production gateways remain unverified.
 
 ```sh
-ENCLAVE_LIVE=1 go test -count=1 -v ./internal/sprites -run '^TestLive(Process|ProcessAttachment)?$'
+ENCLAVE_LIVE=1 go test -count=1 -v github.com/kelindar/enclave/driver/sprites/internal/sprites -run '^TestLive(Process|ProcessAttachment)?$'
 ENCLAVE_LIVE=1 go test -count=1 -v ./internal/agent -run '^TestLiveEino$/^Sprites$'
 ```
 
@@ -40,7 +40,7 @@ Use an isolated paid test account, no global header defaults and a [clean worker
 
 ```sh
 ENCLAVE_LIVE=1 go test -count=1 -timeout 12m -v ./internal/agent -run '^TestLiveUpstashSnapshot$'
-ENCLAVE_LIVE=1 ENCLAVE_TEST_LOST_RESTORE=1 go test -count=1 -v ./internal/upstash -run '^TestLiveLostRestore$'
+ENCLAVE_LIVE=1 ENCLAVE_TEST_LOST_RESTORE=1 go test -count=1 -v github.com/kelindar/enclave/driver/upstash/internal/upstash -run '^TestLiveLostRestore$'
 ```
 
 Both tests are **unrun**. The first must show two restores with distinct credentials, warm and cold continuation, cancellation, simulated rejection, recreation, a lost tool result and verified deletion. The second intentionally drops one restore response and checks the recovered identity against a separate cleanup guard. Preserve the seed. Record actual region, worker hash, per-case evidence and cleanup. If an ID is missing, reconcile the logged fresh name in the same account before any further provisioning. Review gateway and provider logging separately. A simulated 401 does not prove real token expiry.
@@ -74,7 +74,7 @@ The SDK targets published provider interfaces reviewed in December 2026. The ini
 | Upstash | `WriteFile`, `ReadFile`, `WriteBase64File`, `ReadBase64File` | Unified streaming plus provider-specific buffered JSON file operations | Native multipart upload and raw download for the shared methods | Binary fixtures pass; live multipart acceptance pending |
 | Upstash | Git, command schedules, browser tabs, screenshots, and debugger connection URLs | Test builds only | Native APIs | Offline request fixtures and compile-checked examples |
 | Upstash | Reattach after a live-shell disconnect | Missing | Connection-owned live shell | Published SDK review |
-| Sprites | `ListCheckpoints`, `CreateCheckpoint`, `RestoreCheckpoint` | Provider-specific | Native checkpoint API | [Live walkthrough](../internal/qualification/sprites/demo_main.go) passed on 2026-12-12, including file contents after restore |
+| Sprites | `ListCheckpoints`, `CreateCheckpoint`, `RestoreCheckpoint` | Provider-specific | Native checkpoint API | [Live walkthrough](../driver/sprites/internal/qualification/demo_main.go) passed on 2026-12-12, including file contents after restore |
 | Sprites | `GetCheckpoint` | Provider-specific | Native checkpoint API | Live pending |
 | Sprites | `ListSessions`, `KillSession` | Provider-specific | Native exec session API | Live pending |
 | Sprites | `ListSprites` | Provider-specific | Official Go SDK through an adapter-owned HTTP client copy | Pagination and transport fixture; live pending |
@@ -102,7 +102,7 @@ The deterministic local ACP tests cover session readiness, resume/load and histo
 
 Warm process reuse is covered by local ACP fixtures across completed turns, credential changes, credential expiry, disconnect, cancellation, failed prompts, idle timeout, deletion and client shutdown. Regression fixtures verify immediate disconnect eviction, shutdown overlap, sandbox-wide replacement ordering and active sibling rejection. Confirmed nonzero exits permit replacement; unknown exit, missing exit code, disconnection, prior eviction and shutdown timeout prevent header updates and additional prompts across retries. Late confirmed exit clears the outstanding retirement record. Cloudflare raw-process, terminal and attach upgrades share handshake classification, including 409 state and stale responses. Redaction tests exercise interleaved text fragments, unmatched prefixes and permission boundaries. The fixture asserts a second unchanged turn opens no process, performs no ACP initialization or native session reload, and receives independent turn events. The opt-in live agent fixture now includes a warm turn before its fresh-client and credential-rotation check. Live reuse and provider-specific latency improvements remain unverified. The runnable agent demo loop was verified locally with four turns, including warm reuse, credential rotation, cancellation, durable reference persistence and deletion. The shared raw process demo passed against a real local subprocess.
 
-The Upstash live external-header check uses a caller-selected HTTPS echo endpoint (`ENCLAVE_HEADER_ECHO_URL`) and a disposable marker, with no real connector credentials. Run it with `ENCLAVE_LIVE=1 go test ./internal/upstash -run '^TestLiveAttachedHeaders$' -v`. The Sprites raw attachment check is `ENCLAVE_LIVE=1 go test ./internal/sprites -run '^TestLiveProcessAttachment$' -v`.
+The Upstash live external-header check uses a caller-selected HTTPS echo endpoint (`ENCLAVE_HEADER_ECHO_URL`) and a disposable marker, with no real connector credentials. Run it with `ENCLAVE_LIVE=1 go test github.com/kelindar/enclave/driver/upstash/internal/upstash -run '^TestLiveAttachedHeaders$' -v`. The Sprites raw attachment check is `ENCLAVE_LIVE=1 go test github.com/kelindar/enclave/driver/sprites/internal/sprites -run '^TestLiveProcessAttachment$' -v`.
 
 ### Eino worker migration evidence
 
@@ -139,7 +139,7 @@ Sprites initially timed out in test setup because its initial paused state wakes
 
 Export the provider environment variables and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v`. The test builds and transfers its own fixture binaries; no external model account or MCP service is required.
 
-Run the individual raw provider checks with `ENCLAVE_LIVE=1 go test ./internal/upstash ./internal/sprites ./internal/cloudflare ./internal/munito -run '^TestLiveProcess$' -v`. Run remote fixture tests with `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v`; only configured providers are provisioned. For actual inference and MCP, configure the `ENCLAVE_AGENT_*` settings in `.env.example` as exported variables and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveGateway$' -v`. The latter requires an installed Eino ACP worker, a reachable model and MCP endpoint, expiring tokens, a read-only prompt and expected result. No real model/MCP credentials were available for the current qualification run. MCP image-resource parity remains unverified.
+Run the individual raw provider checks with `ENCLAVE_LIVE=1 go test github.com/kelindar/enclave/driver/upstash/internal/upstash github.com/kelindar/enclave/driver/sprites/internal/sprites github.com/kelindar/enclave/driver/cloudflare/internal/cloudflare github.com/kelindar/enclave/driver/munito/internal/munito -run '^TestLiveProcess$' -v`. Run remote fixture tests with `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v`; only configured providers are provisioned. For actual inference and MCP, configure the `ENCLAVE_AGENT_*` settings in `.env.example` as exported variables and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveGateway$' -v`. The latter requires an installed Eino ACP worker, a reachable model and MCP endpoint, expiring tokens, a read-only prompt and expected result. No real model/MCP credentials were available for the current qualification run. MCP image-resource parity remains unverified.
 
 ## Recovery guarantees
 
@@ -167,7 +167,7 @@ Go 1.26.4 on darwin/arm64 passed uncached ordinary and race-enabled tests, `go v
 No sandboxes were created or needed cleanup. All four TestLiveEino children skipped, so the parent pass supplies no live evidence. Re-run with dedicated credentials exported and review individual results before marking [step 5](release-plan.md#5-qualify-the-release-candidate) complete.
 
 ```sh
-ENCLAVE_LIVE=1 go test -count=1 -v ./internal/sprites ./internal/upstash ./internal/cloudflare ./internal/munito ./internal/agent -run '^TestLive(Core|Process|Bridge|Lifecycle|Eino|Gateway)?$'
+ENCLAVE_LIVE=1 go test -count=1 -v github.com/kelindar/enclave/driver/sprites/internal/sprites github.com/kelindar/enclave/driver/upstash/internal/upstash github.com/kelindar/enclave/driver/cloudflare/internal/cloudflare github.com/kelindar/enclave/driver/munito/internal/munito ./internal/agent -run '^TestLive(Core|Process|Bridge|Lifecycle|Eino|Gateway)?$'
 ```
 
 ## Verification gates

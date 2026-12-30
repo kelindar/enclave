@@ -5,8 +5,8 @@ import (
 	"context"
 
 	"github.com/kelindar/enclave"
-	driver "github.com/kelindar/enclave/internal/driver"
 	native "github.com/kelindar/enclave/driver/sprites/internal/sprites"
+	driver "github.com/kelindar/enclave/internal/driver"
 )
 
 // New configures a Sprites account. New and Open in enclave report configuration errors.

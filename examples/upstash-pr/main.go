@@ -1,9 +1,9 @@
 package main
 
 import (
+	"github.com/kelindar/enclave/driver/upstash"
 	"github.com/kelindar/enclave/examples/internal/prreview"
 	"github.com/kelindar/enclave/internal/demoenv"
-	"github.com/kelindar/enclave/upstash"
 )
 
 func main() {

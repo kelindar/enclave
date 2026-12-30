@@ -32,16 +32,17 @@ Start collecting provider prerequisites immediately. Implement steps 1–4 in or
 
 ## 4. Finish the public surface
 
-- [x] **M12 · Sprites aliases.** Remove only `Chmod` and `Chown` from [Sprites](../internal/sprites/native_filesystem.go). Remove the duplicate calls from [method examples](../internal/qualification/sprites/demo_main_test.go). Retain `ChmodFile`, `ChownFile` and their options variants. Include migration names in release notes.
+- [x] **M12 · Sprites aliases.** Remove only `Chmod` and `Chown` from [Sprites](../driver/sprites/internal/sprites/native_filesystem.go). Remove the duplicate calls from [method examples](../driver/sprites/internal/qualification/demo_main_test.go). Retain `ChmodFile`, `ChownFile` and their options variants. Include migration names in release notes.
 - [x] **M11 · Public documentation.** Review GoDoc for client construction, request targets, synchronous callbacks, cancellation, ownership of inputs and history, partial results, process reuse, shutdown and sandbox-wide deletion. Align the [README](../README.md), [guide](agent-guide.md) and [contract](remote-agents.md). Show cleanup after startup failure and the safe history append condition.
 
 **Pass when** exported method coverage passes, both README snippets compile with their stated imports, and GoDoc explains the lifecycle without requiring internal packages. Run these from the module root with live tests disabled.
 
 ```sh
-ENCLAVE_LIVE=0 go test ./...
-ENCLAVE_LIVE=0 go test -race ./...
-go vet ./...
-go mod tidy -diff
+ENCLAVE_LIVE=0 ./scripts/test.sh
+ENCLAVE_LIVE=0 ./scripts/test.sh -race
+for module in . driver/*; do
+    (cd "$module" && go vet ./... && go mod tidy -diff) || exit 1
+done
 ```
 
 ## 5. Qualify the release candidate

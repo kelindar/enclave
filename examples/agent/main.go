@@ -11,7 +11,7 @@ import (
 
 	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/agent"
-	"github.com/kelindar/enclave/sprites"
+	"github.com/kelindar/enclave/driver/sprites"
 )
 
 func main() {

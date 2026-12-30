@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/kelindar/enclave"
-	"github.com/kelindar/enclave/internal/conformance"
 	"github.com/kelindar/enclave/driver/munito"
+	"github.com/kelindar/enclave/internal/conformance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

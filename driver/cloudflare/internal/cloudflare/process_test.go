@@ -113,7 +113,7 @@ func TestRawProcessFrames(t *testing.T) {
 	require.Equal(t, new(7), result.ExitCode)
 }
 
-func TestWebSocketHandshakeClassification(t *testing.T) {
+func TestHandshakeErrors(t *testing.T) {
 	type rejection struct {
 		status int
 		body   string

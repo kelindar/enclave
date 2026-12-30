@@ -6,7 +6,7 @@ This preview changes the public API. See the [migration guide and API inventory]
 
 ## Run a command
 
-Install with `go get github.com/kelindar/enclave/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
+Install with `go get github.com/kelindar/enclave/driver/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
 
 ```go
 package main
@@ -20,7 +20,7 @@ import (
     "time"
 
     "github.com/kelindar/enclave"
-    "github.com/kelindar/enclave/sprites"
+    "github.com/kelindar/enclave/driver/sprites"
 )
 
 func main() {
@@ -96,4 +96,4 @@ Inspect `*enclave.Error` with `errors.As`. Use `Category()` for the failure reas
 
 ## Verification
 
-Run `go test ./...` and `go test -race ./...`. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.
+Run `./scripts/test.sh` and `./scripts/test.sh -race` to cover the SDK and all four driver modules. Go skips nested modules when running `go test ./...` from the repository root. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.

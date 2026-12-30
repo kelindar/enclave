@@ -210,7 +210,7 @@ func TestExecStreamCancellation(t *testing.T) {
 	}
 }
 
-func TestStaleProcessDoesNotDial(t *testing.T) {
+func TestStaleProcess(t *testing.T) {
 	dialer := &fixtureDialer{}
 	client, err := New(Config{Token: "secret", HTTPClient: &http.Client{Transport: spriteTransport(t, lookupReply("replacement"))}, WebSocketDialer: dialer})
 	require.NoError(t, err)

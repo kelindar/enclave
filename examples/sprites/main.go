@@ -1,9 +1,9 @@
 package main
 
 import (
+	"github.com/kelindar/enclave/driver/sprites"
 	run "github.com/kelindar/enclave/examples/internal/demo"
 	"github.com/kelindar/enclave/internal/demoenv"
-	"github.com/kelindar/enclave/sprites"
 )
 
 func main() {

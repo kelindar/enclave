@@ -7,7 +7,7 @@ Use the same PR URL with any of the four runnable examples. This public PR has a
 | Fly.io Sprites | `go run ./examples/sprites-pr https://github.com/google/uuid/pull/183` | `SPRITES_TOKEN` |
 | Upstash | `go run ./examples/upstash-pr https://github.com/google/uuid/pull/183` | `UPSTASH_BOX_API_KEY`. The example selects the [`golang` runtime](https://upstash.com/docs/box/overall/how-it-works). |
 | Munito | `go run ./examples/munito-pr https://github.com/google/uuid/pull/183` | `MUNITO_API_KEY` and `MUNITO_GO_TEMPLATE`, the name or ID of a ready [custom template](https://docs.munito.ai/sandboxes/custom-templates) such as one built from `golang:1.26-bookworm`. |
-| Cloudflare | `go run ./examples/cloudflare-pr https://github.com/google/uuid/pull/183` | `ENCLAVE_CLOUDFLARE_URL` and `ENCLAVE_CLOUDFLARE_TOKEN` for a deployed bridge with Go installed. The [fixture Worker](../internal/cloudflare/testdata/worker/README.md) includes Go. |
+| Cloudflare | `go run ./examples/cloudflare-pr https://github.com/google/uuid/pull/183` | `ENCLAVE_CLOUDFLARE_URL` and `ENCLAVE_CLOUDFLARE_TOKEN` for a deployed bridge with Go installed. The [fixture Worker](../driver/cloudflare/internal/cloudflare/testdata/worker/README.md) includes Go. |
 
 Each entry point selects its adapter, runtime, and network settings. The [shared runner](../examples/internal/prreview/run.go) uses `box.File(path).Write` and `box.Exec` to upload the exact PR head to a disposable sandbox, stream `go test ./...`, report pass or fail and total statement coverage when available, and attempt cleanup. A failed test run exits nonzero.
 

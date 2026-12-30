@@ -6,9 +6,9 @@ import (
 	"os"
 	"testing"
 
+	"github.com/kelindar/enclave/driver/upstash/internal/upstash"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/qualification/demo"
-	"github.com/kelindar/enclave/driver/upstash/internal/upstash"
 )
 
 // These examples are compile-checked API recipes. They intentionally have no

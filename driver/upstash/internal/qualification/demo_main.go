@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 
+	"github.com/kelindar/enclave/driver/upstash/internal/upstash"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/qualification/demo"
-	"github.com/kelindar/enclave/driver/upstash/internal/upstash"
 )
 
 func main() {

@@ -6,8 +6,6 @@ require (
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/stretchr/testify v1.11.1
-	github.com/superfly/sprites-go v0.2.3
-	golang.org/x/crypto v0.57.0
 )
 
 require (
@@ -37,11 +35,13 @@ require (
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sirupsen/logrus v1.9.3 // indirect
 	github.com/slongfield/pyfmt v0.0.0-20220222012616-ea85ff4c361f // indirect
+	github.com/superfly/sprites-go v0.2.3 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/wk8/go-ordered-map/v2 v2.1.8 // indirect
 	github.com/yargevad/filepathx v1.0.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	golang.org/x/arch v0.11.0 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/exp v0.0.0-20230713183714-613f0c0eb8a1 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.20.0 // indirect
@@ -58,6 +58,10 @@ require (
 	github.com/cloudwego/eino-ext/components/tool/mcp/officialmcp v0.1.1
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
+	github.com/kelindar/enclave/driver/cloudflare v0.0.0-20261230163412-f7aca5f46b66
+	github.com/kelindar/enclave/driver/munito v0.0.0-20261230163412-f7aca5f46b66
+	github.com/kelindar/enclave/driver/sprites v0.0.0-20261230163412-f7aca5f46b66
+	github.com/kelindar/enclave/driver/upstash v0.0.0-20261230163412-f7aca5f46b66
 	github.com/kr/text v0.2.0 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
@@ -73,3 +77,11 @@ require (
 	google.golang.org/protobuf v1.34.2 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace github.com/kelindar/enclave/driver/cloudflare => ./driver/cloudflare
+
+replace github.com/kelindar/enclave/driver/munito => ./driver/munito
+
+replace github.com/kelindar/enclave/driver/sprites => ./driver/sprites
+
+replace github.com/kelindar/enclave/driver/upstash => ./driver/upstash

@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/kelindar/enclave"
+	"github.com/kelindar/enclave/driver/sprites"
 	"github.com/kelindar/enclave/examples/internal/prreview"
 	"github.com/kelindar/enclave/internal/demoenv"
-	"github.com/kelindar/enclave/sprites"
 )
 
 func main() {

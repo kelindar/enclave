@@ -22,14 +22,14 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/kelindar/enclave/driver/cloudflare"
+	"github.com/kelindar/enclave/driver/munito"
+	"github.com/kelindar/enclave/driver/sprites"
+	"github.com/kelindar/enclave/driver/upstash"
 	"github.com/kelindar/enclave/internal/agent"
-	"github.com/kelindar/enclave/internal/cloudflare"
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
-	"github.com/kelindar/enclave/internal/munito"
-	"github.com/kelindar/enclave/internal/sprites"
-	"github.com/kelindar/enclave/internal/upstash"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,38 +127,37 @@ func liveOutput(result agent.Result) string {
 
 func liveProvider(t *testing.T, name string) (agent.Provider, sandbox.CreateOptions, agent.Provision) {
 	t.Helper()
+	var source sandbox.Source
+	var provision agent.Provision
+	var opts sandbox.CreateOptions
 	switch name {
 	case "Upstash":
 		conformance.RequireLive(t, "UPSTASH_BOX_API_KEY")
-		p, err := upstash.New(upstash.Config{APIKey: os.Getenv("UPSTASH_BOX_API_KEY"), BaseURL: os.Getenv("UPSTASH_BOX_BASE_URL")})
-		require.NoError(t, err)
-		return p, sandbox.CreateOptions{}, func(ctx context.Context, _ sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-			return p.CreateWithOptions(ctx, upstash.CreateOptions{Name: conformance.RandomName("enclave-agent-"), Runtime: "node", AttachHeaders: headers})
+		cfg := upstash.Config{APIKey: os.Getenv("UPSTASH_BOX_API_KEY"), BaseURL: os.Getenv("UPSTASH_BOX_BASE_URL"), Runtime: "node"}
+		source = cfg.Provider()
+		provision = func(ctx context.Context, _ sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
+			turn := cfg
+			turn.Headers = headers
+			return sandbox.Create(ctx, turn.Provider(), conformance.RandomName("enclave-agent-"))
 		}
 	case "Sprites":
 		conformance.RequireLive(t, "SPRITES_TOKEN")
-		p, err := sprites.New(sprites.Config{Token: os.Getenv("SPRITES_TOKEN")})
-		require.NoError(t, err)
-		name, err := sprites.NewName("enclave-agent")
-		require.NoError(t, err)
-		return p, sandbox.CreateOptions{RequestID: name}, nil
+		source = sprites.New(os.Getenv("SPRITES_TOKEN"))
+		opts.RequestID = conformance.RandomName("enclave-agent-")
 	case "Cloudflare":
 		conformance.RequireLive(t, "ENCLAVE_CLOUDFLARE_URL", "ENCLAVE_CLOUDFLARE_TOKEN")
-		p, err := cloudflare.New(cloudflare.Config{Endpoint: os.Getenv("ENCLAVE_CLOUDFLARE_URL"), Authenticate: func(r *http.Request) error {
-			r.Header.Set("Authorization", "Bearer "+os.Getenv("ENCLAVE_CLOUDFLARE_TOKEN"))
-			return nil
-		}})
-		require.NoError(t, err)
-		return p, conformance.RecoveryOptions(), nil
+		source = cloudflare.New(os.Getenv("ENCLAVE_CLOUDFLARE_URL"), os.Getenv("ENCLAVE_CLOUDFLARE_TOKEN"))
+		opts = conformance.RecoveryOptions()
 	case "Munito":
 		conformance.RequireLive(t, "MUNITO_API_KEY")
-		p, err := munito.New(munito.Config{APIKey: os.Getenv("MUNITO_API_KEY"), Endpoint: os.Getenv("MUNITO_ENDPOINT")})
-		require.NoError(t, err)
-		return p, conformance.RecoveryOptions(), nil
+		source = munito.Config{APIKey: os.Getenv("MUNITO_API_KEY"), Endpoint: os.Getenv("MUNITO_ENDPOINT")}.Provider()
+		opts = conformance.RecoveryOptions()
 	default:
 		t.Fatalf("unknown provider %s", strings.TrimSpace(name))
-		return nil, sandbox.CreateOptions{}, nil
 	}
+	binding, err := sandbox.Bind(source)
+	require.NoError(t, err)
+	return sandbox.ProviderOf(binding), opts, provision
 }
 
 // TestLiveEino uses a disposable sandbox and its own deterministic HTTPS
@@ -226,7 +225,9 @@ func TestLiveEino(t *testing.T) {
 			for turn := 1; turn <= 3; turn++ {
 				if turn == 3 {
 					require.NoError(t, client.Close())
-					if box, ok := provider.(*upstash.Client); ok {
+					if box, ok := provider.(interface {
+						Pause(context.Context, sandbox.SandboxRef) error
+					}); ok {
 						require.NoError(t, gateway.Stdin().Close())
 						result, err := gateway.Wait()
 						require.NoError(t, err)
@@ -324,9 +325,15 @@ func runEinoSetup(t *testing.T, ctx context.Context, p sandbox.Provider, ref san
 	return string(result.Stdout)
 }
 
+type snapshotClient interface {
+	agent.Provider
+	sandbox.HeaderProvisioner
+	sandbox.SandboxResumer
+}
+
 // Drop ACP only after the gateway has independently observed a tool effect.
 type faultProvider struct {
-	*upstash.Client
+	snapshotClient
 	drop   func() bool
 	starts int
 }
@@ -346,7 +353,7 @@ func (p *faultProcess) Read(buf []byte) (int, error) {
 }
 func (p *faultProvider) OpenProcess(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command) (sandbox.Process, error) {
 	p.starts++
-	process, err := p.Client.OpenProcess(ctx, ref, cmd)
+	process, err := p.snapshotClient.OpenProcess(ctx, ref, cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -397,13 +404,14 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 	defer server.Close()
 	raw, _, _ := liveProvider(t, "Upstash")
 	var lose atomic.Bool
-	p := &faultProvider{Client: raw.(*upstash.Client), drop: func() bool { return lose.Load() && gateway.Calls.Load() > 4 }}
+	p := &faultProvider{snapshotClient: raw.(snapshotClient), drop: func() bool { return lose.Load() && gateway.Calls.Load() > 4 }}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	config := agent.Config{Cwd: "/tmp", ProcessIdleTimeout: time.Minute, MinimumTokenValidity: time.Minute, Launch: agent.EinoLaunch(sandbox.Command{Argv: []string{"/usr/local/bin/enclave-eino"}}),
 		Provision: func(ctx context.Context, o sandbox.CreateOptions, h map[string]map[string]string) (sandbox.SandboxRef, error) {
 			t.Logf("restore recovery name %s", o.RequestID)
-			ref, err := p.CreateFromSnapshot(ctx, os.Getenv("ENCLAVE_UPSTASH_SNAPSHOT_ID"), upstash.RestoreOptions{Name: o.RequestID, AttachHeaders: h, NetworkPolicy: &upstash.NetworkPolicy{Mode: "custom", AllowedDomains: []string{host, probe}}})
+			cfg := upstash.Config{APIKey: os.Getenv("UPSTASH_BOX_API_KEY"), BaseURL: os.Getenv("UPSTASH_BOX_BASE_URL"), Snapshot: os.Getenv("ENCLAVE_UPSTASH_SNAPSHOT_ID"), Headers: h, AllowedDomains: []string{host, probe}}
+			ref, err := sandbox.Create(ctx, cfg.Provider(), o.RequestID)
 			conformance.CleanupSandbox(t, p, ref)
 			return ref, err
 		}}

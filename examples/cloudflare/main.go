@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/kelindar/enclave/cloudflare"
+	"github.com/kelindar/enclave/driver/cloudflare"
 	run "github.com/kelindar/enclave/examples/internal/demo"
 	"github.com/kelindar/enclave/internal/demoenv"
 )

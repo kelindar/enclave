@@ -10,11 +10,10 @@ import (
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/kelindar/enclave/driver/upstash"
 	"github.com/kelindar/enclave/internal/agent"
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/munito"
-	"github.com/kelindar/enclave/internal/upstash"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,11 +40,11 @@ func (p *recoveryProvider) Status(_ context.Context, ref sandbox.SandboxRef) (sa
 	}
 	return sandbox.Status{State: sandbox.Running}, nil
 }
-func (p *recoveryProvider) ListSandboxes(_ context.Context, options ...munito.SandboxListOptions) (munito.SandboxPage, error) {
-	if p.missing || options[0].Metadata[0] != recoveryLabel+"=fresh" {
-		return munito.SandboxPage{}, nil
+func (p *recoveryProvider) ResolveRequest(_ context.Context, id string) (sandbox.SandboxRef, error) {
+	if p.missing || id != "fresh" {
+		return sandbox.SandboxRef{}, sandbox.ErrUnknown
 	}
-	return munito.SandboxPage{Data: []munito.SandboxInfo{{ID: p.ref.ID, Metadata: map[string]string{recoveryLabel: "fresh"}}}}, nil
+	return p.ref, nil
 }
 
 func TestCreationRecovery(t *testing.T) {
@@ -152,16 +151,19 @@ func TestSuccessOnlyCleanup(t *testing.T) {
 }
 
 func TestLostSnapshotResponse(t *testing.T) {
-	makeClient := func(exchanges ...conformance.Exchange) *upstash.Client {
-		p, err := upstash.New(upstash.Config{APIKey: "fixture", HTTPClient: &http.Client{Transport: conformance.HTTP(t, nil, exchanges...)}})
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	makeClient := func(exchanges ...conformance.Exchange) agent.Provider {
+		http.DefaultTransport = conformance.HTTP(t, nil, exchanges...)
+		binding, err := sandbox.Bind(upstash.New("fixture"))
 		require.NoError(t, err)
-		return p
+		return sandbox.ProviderOf(binding)
 	}
 	p := makeClient(conformance.Exchange{Request: "POST /v2/box/from-snapshot", JSON: `{"snapshot_id":"seed","name":"fresh"}`, Err: io.ErrUnexpectedEOF})
 	file := filepath.Join(t.TempDir(), "journal")
 	var state savedState
 	restore := func(ctx context.Context, o sandbox.CreateOptions, h map[string]map[string]string) (sandbox.SandboxRef, error) {
-		return p.CreateFromSnapshot(ctx, "seed", upstash.RestoreOptions{Name: o.RequestID, AttachHeaders: h})
+		return sandbox.Create(ctx, upstash.Config{APIKey: "fixture", Snapshot: "seed", Headers: h}.Provider(), o.RequestID)
 	}
 	client, err := agent.New(p, agent.Config{Cwd: "/tmp", Launch: agent.EinoLaunch(sandbox.Command{Argv: []string{"worker"}}), Provision: state.trackCreation(file, "upstash", p, restore)})
 	require.NoError(t, err)

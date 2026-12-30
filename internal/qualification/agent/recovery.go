@@ -7,10 +7,7 @@ import (
 
 	"github.com/kelindar/enclave/internal/agent"
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/munito"
 )
-
-const recoveryLabel = "enclave_request_id"
 
 type pendingCreation struct {
 	Provider  string
@@ -58,8 +55,8 @@ func (s *savedState) trackCreation(file, name string, p agent.Provider, create a
 type nameResolver interface {
 	ResolveName(context.Context, string) (sandbox.SandboxRef, error)
 }
-type sandboxLister interface {
-	ListSandboxes(context.Context, ...munito.SandboxListOptions) (munito.SandboxPage, error)
+type requestResolver interface {
+	ResolveRequest(context.Context, string) (sandbox.SandboxRef, error)
 }
 
 func (s *savedState) recoverCreation(ctx context.Context, name string, p agent.Provider, file string) error {
@@ -84,20 +81,11 @@ func (s *savedState) recoverCreation(ctx context.Context, name string, p agent.P
 		ref = sandbox.SandboxRef{Provider: name, ID: id}
 		_, err = p.Status(ctx, ref)
 	case "munito":
-		// A read-only lookup avoids reissuing Create outside the idempotency window.
-		var page munito.SandboxPage
-		lister, ok := p.(sandboxLister)
+		resolver, ok := p.(requestResolver)
 		if !ok {
 			return sandbox.ErrUnsupported
 		}
-		page, err = lister.ListSandboxes(ctx, munito.SandboxListOptions{Metadata: []string{recoveryLabel + "=" + id}, Limit: 2})
-		if err == nil {
-			if len(page.Data) != 1 || page.HasMore || page.Data[0].Metadata[recoveryLabel] != id {
-				err = sandbox.ErrUnknown
-			} else {
-				ref = sandbox.SandboxRef{Provider: name, ID: page.Data[0].ID}
-			}
-		}
+		ref, err = resolver.ResolveRequest(ctx, id)
 	}
 	if err == nil {
 		err = sandbox.ValidateRef(ref, name)

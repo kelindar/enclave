@@ -5,8 +5,8 @@ import (
 	"context"
 
 	"github.com/kelindar/enclave"
-	driver "github.com/kelindar/enclave/internal/driver"
 	native "github.com/kelindar/enclave/driver/munito/internal/munito"
+	driver "github.com/kelindar/enclave/internal/driver"
 )
 
 // New uses the default endpoint and template.
