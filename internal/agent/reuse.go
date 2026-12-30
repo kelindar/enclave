@@ -35,7 +35,7 @@ func (p *connectionPeer) RequestPermission(ctx context.Context, req acp.RequestP
 	if turn := p.current.Load(); turn != nil {
 		return turn.RequestPermission(ctx, req)
 	}
-	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
+	return cancelledPermission(), nil
 }
 
 type liveSession struct {
@@ -67,7 +67,7 @@ func (s *liveSession) validate(req Request, mcp []acp.McpServer, requireWorker b
 		return nil
 	}
 	if !s.eino || s.worker.Major != einowire.Major || req.TurnID != "" && !s.worker.TurnID || len(req.Settings.LocalTools) > 0 && !s.worker.ToolEvents {
-		return failure("incompatible Eino worker or missing feature", sandbox.ErrUnsupported, sandbox.NotDispatched, nil)
+		return sandbox.Unsupported("incompatible Eino worker or missing feature")
 	}
 	return nil
 }
@@ -212,7 +212,7 @@ func (c *Client) openSession(ctx context.Context, req Request, credentials resol
 		return nil, protocolError("initialize ACP", sandbox.NotDispatched, err)
 	}
 	if initialized.ProtocolVersion != 1 {
-		return nil, failure("negotiate ACP version", sandbox.ErrUnsupported, sandbox.NotDispatched, nil)
+		return nil, sandbox.Unsupported("negotiate ACP version")
 	}
 	session.caps = initialized.AgentCapabilities
 	_ = initialized.Meta.Get(einowire.Key, &session.eino)
@@ -420,6 +420,9 @@ func (c *Client) discardSandbox(ref sandbox.SandboxRef) {
 }
 
 func closeSessions(sessions []*liveSession, graceful bool) error {
+	if len(sessions) == 0 {
+		return nil
+	}
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 8)
 	failures := make(chan error, len(sessions))

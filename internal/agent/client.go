@@ -161,7 +161,7 @@ type activeRun struct {
 // provider calls. Keep the launcher and inputs it captures stable until Close.
 func New(provider Provider, config Config) (*Client, error) {
 	if provider == nil || config.Launch.Start == nil || !path.IsAbs(config.Cwd) || config.MinimumTokenValidity < 0 || config.ProcessIdleTimeout < 0 {
-		return nil, failure("configure ACP client", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+		return nil, sandbox.Invalid("configure ACP client")
 	}
 	c := &Client{provider: provider, config: config, active: make(map[*activeRun]struct{}), idle: make(map[SessionRef]*liveSession)}
 	if _, ok := provider.(sandbox.HeaderUpdater); ok {
@@ -197,7 +197,7 @@ func (c *Client) Run(ctx context.Context, req Request, emit EventHandler) (resul
 	}
 	meta, err := einoPromptMeta(req)
 	if err != nil {
-		return result, failure("encode Eino request", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+		return result, sandbox.Invalid("encode Eino request")
 	}
 	active := &activeRun{cancel: cancel, done: make(chan struct{})}
 	defer func() { c.release(active, result.StopReason, err) }()
@@ -230,10 +230,10 @@ func (c *Client) validateRequest(req Request) (SessionRef, error) {
 		return ref, failure("run on closed ACP client", sandbox.ErrState, sandbox.NotDispatched, nil)
 	}
 	if (req.Session != nil || req.Sandbox != nil) && req.Create != (sandbox.CreateOptions{}) {
-		return ref, failure("combine creation and existing sandbox", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+		return ref, sandbox.Invalid("combine creation and existing sandbox")
 	}
 	if !einowire.ValidTurnID(req.TurnID) || req.Session != nil && req.Sandbox != nil || len(req.Input) == 0 {
-		return ref, failure("validate agent request", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+		return ref, sandbox.Invalid("validate agent request")
 	}
 	if validate := c.config.Launch.Validate; validate != nil {
 		if err := validate(req.Model); err != nil {
@@ -248,13 +248,13 @@ func (c *Client) validateRequest(req Request) (SessionRef, error) {
 	if req.Session != nil {
 		ref = *req.Session
 		if ref.SessionID == "" || ref.Sandbox.ID == "" {
-			return ref, failure("validate session", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+			return ref, sandbox.Invalid("validate session")
 		}
 	}
 	if req.Sandbox != nil {
 		ref.Sandbox = *req.Sandbox
 		if ref.Sandbox.ID == "" {
-			return ref, failure("validate existing sandbox", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+			return ref, sandbox.Invalid("validate existing sandbox")
 		}
 	}
 	return ref, nil
@@ -320,33 +320,8 @@ func (c *Client) prepare(ctx context.Context, req Request, ref *SessionRef, acti
 	if !running && req.Session != nil {
 		c.discardIdle(*req.Session)
 	}
-	if credentials.headers != nil && (existing || credentials.expired(c.config.MinimumTokenValidity)) {
-		updater, ok := c.provider.(sandbox.HeaderUpdater)
-		if !ok {
-			if !existing {
-				return credentials, failure("validate provisioning credential expiration", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrAuth)
-			}
-			if _, ok := c.provider.(sandbox.HeaderProvisioner); ok {
-				return credentials, failure("replace immutable headers", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrUnsupported)
-			}
-			return credentials, failure("change provisioning headers", sandbox.ErrUnsupported, sandbox.NotDispatched, nil)
-		}
-		// Refresh a mutable binding if the credential aged during provisioning or wake.
-		if credentials.expired(c.config.MinimumTokenValidity) {
-			credentials = resolvedCredentials{}
-			if err = credentials.resolveFor(ctx, req, c.config.MinimumTokenValidity, External); err != nil {
-				return credentials, err
-			}
-		}
-		if err := c.prepareHeaderUpdate(active, ref.Sandbox, headerKey(credentials.headers)); err != nil {
-			return credentials, err
-		}
-		if err := credentials.checkValidity(c.config.MinimumTokenValidity); err != nil {
-			return credentials, err
-		}
-		if err = updater.UpdateHeaders(ctx, ref.Sandbox, credentials.headers); err != nil {
-			return credentials, err
-		}
+	if err := c.updateHeaders(ctx, active, ref.Sandbox, req, existing, &credentials); err != nil {
+		return credentials, err
 	}
 	if c.immutableHeaders() {
 		credentials.bindingExpiry = credentials.expiresAt
@@ -363,6 +338,39 @@ func (c *Client) prepare(ctx context.Context, req Request, ref *SessionRef, acti
 		return credentials, err
 	}
 	return credentials, credentials.checkValidity(c.config.MinimumTokenValidity)
+}
+
+// A newly provisioned sandbox already has its headers unless they expired
+// while waiting for readiness. Existing sandboxes need explicit replacement.
+func (c *Client) updateHeaders(ctx context.Context, active *activeRun, ref sandbox.SandboxRef, req Request, existing bool, credentials *resolvedCredentials) error {
+	minimum := c.config.MinimumTokenValidity
+	if credentials.headers == nil || (!existing && !credentials.expired(minimum)) {
+		return nil
+	}
+	updater, ok := c.provider.(sandbox.HeaderUpdater)
+	if !ok {
+		if !existing {
+			return failure("validate provisioning credential expiration", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrAuth)
+		}
+		if _, ok := c.provider.(sandbox.HeaderProvisioner); ok {
+			return failure("replace immutable headers", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrUnsupported)
+		}
+		return sandbox.Unsupported("change provisioning headers")
+	}
+	// Refresh a mutable binding if the credential aged during provisioning or wake.
+	if credentials.expired(minimum) {
+		*credentials = resolvedCredentials{}
+		if err := credentials.resolveFor(ctx, req, minimum, External); err != nil {
+			return err
+		}
+	}
+	if err := c.prepareHeaderUpdate(active, ref, headerKey(credentials.headers)); err != nil {
+		return err
+	}
+	if err := credentials.checkValidity(minimum); err != nil {
+		return err
+	}
+	return updater.UpdateHeaders(ctx, ref, credentials.headers)
 }
 
 func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, result Result, credentials resolvedCredentials, active *activeRun, listener *peer) (out Result, err error) {
@@ -388,9 +396,7 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 		session.bindingExpiry = credentials.bindingExpiry
 	}
 	credentials.bindingExpiry = session.bindingExpiry
-	if !session.bindingExpiry.IsZero() && (credentials.expiresAt.IsZero() || session.bindingExpiry.Before(credentials.expiresAt)) {
-		credentials.expiresAt = session.bindingExpiry
-	}
+	credentials.limitExpiry(session.bindingExpiry)
 	defer func() {
 		session.router.current.Store(nil)
 		if err == nil && ctx.Err() == nil && out.StopReason != acp.StopReasonCancelled && c.keepSession(out.Session, session, credentials) {
@@ -484,7 +490,7 @@ func (c *Client) provision(ctx context.Context, options sandbox.CreateOptions, h
 	if len(headers) != 0 {
 		provisioner, ok := c.provider.(sandbox.HeaderProvisioner)
 		if !ok {
-			return sandbox.SandboxRef{}, failure("configure external credentials", sandbox.ErrUnsupported, sandbox.NotDispatched, nil)
+			return sandbox.SandboxRef{}, sandbox.Unsupported("configure external credentials")
 		}
 		return provisioner.CreateWithHeaders(ctx, options, headers)
 	}
@@ -534,7 +540,7 @@ func (c *Client) resume(ctx context.Context, conn *acp.ClientSideConnection, cap
 		}
 		return nil
 	}
-	return failure("continue agent session", sandbox.ErrUnsupported, sandbox.NotDispatched, nil)
+	return sandbox.Unsupported("continue agent session")
 }
 
 func prompt(ctx context.Context, conn *acp.ClientSideConnection, process sandbox.Process, request acp.PromptRequest) (acp.PromptResponse, error) {
@@ -591,7 +597,7 @@ func (c *Client) requestCancel(ctx context.Context, ref SessionRef) (*activeRun,
 	}
 	c.mu.Unlock()
 	if active == nil {
-		return nil, failure("cancel agent turn", sandbox.ErrUnsupported, sandbox.NotDispatched, nil)
+		return nil, sandbox.Unsupported("cancel agent turn")
 	}
 	active.cancel()
 	return active, nil

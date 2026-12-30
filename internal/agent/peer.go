@@ -272,12 +272,18 @@ func (p *peer) SessionUpdate(_ context.Context, update acp.SessionNotification) 
 	return p.projectText(visible)
 }
 
-func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+func cancelledPermission() acp.RequestPermissionResponse {
+	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}
+}
+
+// Publish the request under the peer lock, then release it before calling
+// the permission handler. A cancellation can arrive while the decision is pending.
+func (p *peer) beginPermission(req acp.RequestPermissionRequest) (acp.RequestPermissionRequest, acp.RequestPermissionResponse, bool) {
 	p.mu.Lock()
-	denied := acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}
+	defer p.mu.Unlock()
+	denied := cancelledPermission()
 	if p.sessionID == "" || string(req.SessionId) != p.sessionID {
-		p.mu.Unlock()
-		return denied, nil
+		return acp.RequestPermissionRequest{}, denied, false
 	}
 	for _, option := range req.Options {
 		if option.Kind == acp.PermissionOptionKindRejectOnce {
@@ -288,41 +294,42 @@ func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionR
 	visible, err := sanitize(req, p.secrets)
 	if err != nil {
 		p.fail(failure("sanitize permission request", sandbox.ErrState, sandbox.Unknown, err))
-		p.mu.Unlock()
-		return denied, nil
+		return acp.RequestPermissionRequest{}, denied, false
 	}
 	// Permission IDs belong to the protocol. A redacted ID cannot safely be
 	// accepted as a choice, so cancel rather than exposing an ambiguous option.
 	if len(visible.Options) != len(req.Options) {
 		p.fail(failure("sanitize permission options", sandbox.ErrState, sandbox.Unknown, nil))
-		p.mu.Unlock()
-		return denied, nil
+		return acp.RequestPermissionRequest{}, denied, false
 	}
 	for i, option := range visible.Options {
 		if option.OptionId != req.Options[i].OptionId {
 			p.fail(failure("sanitize permission option", sandbox.ErrState, sandbox.Unknown, nil))
-			p.mu.Unlock()
-			return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
+			return acp.RequestPermissionRequest{}, cancelledPermission(), false
 		}
 	}
 	if err := p.flushPending(); err != nil {
-		p.mu.Unlock()
-		return denied, nil
+		return acp.RequestPermissionRequest{}, denied, false
 	}
 	observer := visible
 	if p.emit != nil && p.permission != nil {
 		observer, err = sanitize(visible, nil)
 		if err != nil {
 			p.fail(failure("copy permission request", sandbox.ErrState, sandbox.Unknown, err))
-			p.mu.Unlock()
-			return denied, nil
+			return acp.RequestPermissionRequest{}, denied, false
 		}
 	}
 	if err := p.event(Event{Type: PermissionRequested, Permission: &observer}); err != nil {
-		p.mu.Unlock()
+		return acp.RequestPermissionRequest{}, denied, false
+	}
+	return visible, denied, true
+}
+
+func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	visible, denied, ok := p.beginPermission(req)
+	if !ok {
 		return denied, nil
 	}
-	p.mu.Unlock()
 	response := p.decidePermission(ctx, visible, req.Options, denied)
 	p.mu.Lock()
 	defer p.mu.Unlock()
