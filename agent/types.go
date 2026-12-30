@@ -20,12 +20,6 @@ type Event = runner.Event
 // SessionReady is the last opportunity to persist identity before dispatch.
 const SessionReady = runner.SessionReady
 
-// Model selects an OpenAI-compatible model endpoint for Eino.
-type Model struct {
-	Name, BaseURL string
-	Auth          Credential
-}
-
 // MCPServer binds credentials to a specific MCP endpoint.
 type MCPServer struct {
 	Server acp.McpServer

@@ -8,14 +8,11 @@ import (
 
 func main() {
 	prreview.Main("munito-pr", func(env demo.Env) prreview.Sandbox {
-		config := munito.Config{
-			APIKey:   env.Get("MUNITO_API_KEY"),
-			Endpoint: env.Get("MUNITO_ENDPOINT"),
-			Template: env.Get("MUNITO_GO_TEMPLATE"),
-			Offline:  true,
-		}
+		provider := munito.New(env.Get("MUNITO_API_KEY"),
+			munito.WithEndpoint(env.Get("MUNITO_ENDPOINT")),
+			munito.WithTemplate(env.Get("MUNITO_GO_TEMPLATE")), munito.WithOffline())
 		return prreview.Sandbox{
-			Provider:      config.Provider(),
+			Provider:      provider,
 			RecoveryInput: demo.Name(),
 			Offline:       true,
 		}

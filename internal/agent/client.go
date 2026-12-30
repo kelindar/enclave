@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +102,17 @@ type Result struct {
 	Usage      *acp.Usage         `json:"usage,omitempty"`
 	// Messages is the Eino turn delta, including the current user input.
 	Messages []*schema.Message `json:"messages,omitempty"`
+}
+
+// Text concatenates text blocks in output order, skipping non-text content.
+func (r Result) Text() string {
+	var text strings.Builder
+	for _, part := range r.Output {
+		if part.Text != nil {
+			text.WriteString(part.Text.Text)
+		}
+	}
+	return text.String()
 }
 
 // Complete reports a normal end or refusal. Also check the Run error and

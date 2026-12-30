@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	runner "github.com/kelindar/enclave/internal/agent"
 	"github.com/stretchr/testify/require"
 )
@@ -23,4 +24,10 @@ func TestCredential(t *testing.T) {
 	require.Equal(t, value, next.Value)
 	require.Equal(t, deadline, next.ExpiresAt)
 	require.Nil(t, Credential{}.binding().Source)
+}
+
+func TestResultText(t *testing.T) {
+	result := Result{Output: []acp.ContentBlock{acp.TextBlock("one"), {}, acp.TextBlock(" two")}}
+	require.Equal(t, "one two", result.Text())
+	require.Empty(t, Result{}.Text())
 }

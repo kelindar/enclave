@@ -18,11 +18,13 @@ func TestOffline(t *testing.T) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, "go", body["template"])
 		assert.Equal(t, false, body["internet"])
+		assert.Equal(t, true, body["persistent"])
+		assert.Equal(t, "fixture.example", r.URL.Host)
 		assert.Equal(t, "build", r.Header.Get("Idempotency-Key"))
 		_, _ = w.Write([]byte(`{"id":"sbx_1","status":"running"}`))
 	})
-	p := munito.Config{APIKey: "key", Endpoint: "https://fixture.example", Template: "go", Offline: true}
-	ref, err := driver.Create(t.Context(), p.Provider(), "build")
+	p := munito.New("key", munito.WithEndpoint("https://fixture.example"), munito.WithTemplate("go"), munito.WithOffline(), munito.WithPersistent())
+	ref, err := driver.Create(t.Context(), p, "build")
 	require.NoError(t, err)
 	require.Equal(t, "sbx_1", ref.ID)
 }

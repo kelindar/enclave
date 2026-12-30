@@ -29,7 +29,7 @@ Requires Go 1.26 or later. This example uses the new `Create` and `Close`
 API on `main`. See the [migration guide](docs/api.md) if you use v0.1.0.
 
 ```sh
-go get github.com/kelindar/enclave@main github.com/kelindar/enclave/driver/sprites
+go get github.com/kelindar/enclave@main github.com/kelindar/enclave/driver/sprites@main
 ```
 
 Set `SPRITES_TOKEN` in your environment. This example creates
@@ -89,7 +89,20 @@ errors, use a named return `(err error)` and
 | [<img src="https://avatars.githubusercontent.com/u/325772665?s=64" width="24" alt=""> Munito](https://munito.ai/) | `munito.New(key)` | [`munito`](examples/munito) | [Munito docs](https://docs.munito.ai/) |
 | [<img src="https://avatars.githubusercontent.com/u/314135?s=64" width="24" alt=""> Cloudflare](https://sandbox.cloudflare.com/) | `cloudflare.New(endpoint, token)` | [`cloudflare`](examples/cloudflare) | [Bridge setup](docs/cloudflare-bridge.md) · [SDK docs](https://developers.cloudflare.com/sandbox/) |
 
+Pass options after the required credentials. For example, start a Munito
+workspace from a template with internet access disabled.
+
+```go
+provider := munito.New(key, munito.WithTemplate("go"), munito.WithOffline())
+```
+
+All drivers accept `WithHTTPClient(client)` for API calls. Sprites, Munito
+and Upstash also accept `WithEndpoint(url)`. Cloudflare requires its bridge
+endpoint as the first argument. See [driver options](docs/api.md#provider-specific-features)
+for snapshots, network policies and persistence.
+
 Each driver is a Go module under `github.com/kelindar/enclave/driver/`.
+Until the next release, use `@main` for both the SDK and the driver to get the options shown here.
 Set `SPRITES_TOKEN`, `UPSTASH_BOX_API_KEY` or `MUNITO_API_KEY` for your
 chosen provider. Cloudflare uses `ENCLAVE_CLOUDFLARE_URL` and
 `ENCLAVE_CLOUDFLARE_TOKEN` for a deployed bridge.
@@ -189,27 +202,43 @@ disconnects the PTY.
 `github.com/kelindar/enclave/agent` and start a session.
 
 ```go
-session, err := agent.New(box, agent.Config{})
+session, err := agent.Create(box)
 if err != nil {
     return err
 }
 defer session.Close()
 
-result, err := session.Run(ctx, "Explain this project", onEvent)
+result, err := session.Run(ctx, "Explain this project")
+if err != nil {
+    return err
+}
+fmt.Println(result.Text())
 ```
 
-Use `nil` for `onEvent` to discard events. To resume a conversation, save
-the reference synchronously at `agent.SessionReady`. Returning an error
-from the callback prevents dispatch. Cancel a turn through its context.
+To select a model on the worker's configured endpoint and change the
+instructions, pass options to `Create` or `Open`.
+
+```go
+opts := []agent.Option{
+    agent.WithModel("gpt-5"),
+    agent.WithInstructions("Review the changes and run the tests."),
+}
+session, err := agent.Create(box, opts...)
+```
+
+`result.Text()` joins the text blocks in order. Use `result.Output` for
+attachments and other content. For streaming, pass `agent.OnEvent(onEvent)`
+after the prompt. Save the reference synchronously at `agent.SessionReady`.
+Returning an error at that point prevents dispatch. Cancel a turn through its context.
 Closing a session releases the worker connection and leaves the sandbox intact.
 
 `Run` keeps completed turns in memory. To own the transcript, use
-`session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, onEvent)`.
+`session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, agent.OnEvent(onEvent))`.
 Save the returned delta once when `err == nil && result.Complete()`.
 Keep retained messages immutable.
 
 After a restart, call `enclave.Open(ctx, provider, saved.Sandbox)` followed
-by `agent.Open(box, saved, config)`. Supply a non-nil transcript on the
+by `agent.Open(box, saved, opts...)`. Supply a non-nil transcript on the
 first resumed Eino turn and every subsequent turn. An empty slice starts
 with no history. See the [agent example](examples/agent/main.go) and
 [chat runner](internal/qualification/chatrunner/runner.go).

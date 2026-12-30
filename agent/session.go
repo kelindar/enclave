@@ -2,9 +2,7 @@
 package agent
 
 import (
-	"cmp"
 	"context"
-	"time"
 
 	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
@@ -12,26 +10,6 @@ import (
 	runner "github.com/kelindar/enclave/internal/agent"
 	driver "github.com/kelindar/enclave/internal/driver"
 )
-
-// Config describes an installed worker. The default is enclave-eino in /tmp.
-// Keep maps, slices and credential sources stable while the session is open.
-// Credential sources are consulted on each turn.
-type Config struct {
-	Dir    string
-	Worker []string
-	// ACP selects a generic ACP executable instead of the Eino protocol extensions.
-	ACP                  bool
-	Model                Model
-	Instructions         string
-	LocalTools           []string
-	MaxSteps             int
-	Temperature          *float32
-	MCP                  []MCPServer
-	Outbound             []Credential
-	Permission           func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
-	IdleTimeout          time.Duration
-	MinimumTokenValidity time.Duration
-}
 
 // Turn carries structured prompt content and optional authoritative history.
 // A non-nil History selects caller-owned history for this and all future Eino turns.
@@ -48,91 +26,90 @@ type Session struct {
 	defaults runner.Request
 }
 
-// New starts a conversation on its first turn.
-func New(box *enclave.Sandbox, c Config) (*Session, error) {
-	return connect(box, c, nil)
+// Create starts a conversation on the first turn. The default worker is enclave-eino in /tmp.
+func Create(box *enclave.Sandbox, opts ...Option) (*Session, error) {
+	return connect(box, nil, opts)
 }
 
-// Open resumes a saved conversation on its next turn. For Eino supply the
-// saved transcript in the first Turn, even when the worker is warm.
-func Open(box *enclave.Sandbox, ref Ref, c Config) (*Session, error) {
+// Open resumes a saved conversation. Supply its history on the first Eino Turn.
+func Open(box *enclave.Sandbox, ref Ref, opts ...Option) (*Session, error) {
 	if box == nil || ref.SessionID == "" || ref.Sandbox != box.Ref() {
 		return nil, driver.Invalid("bind agent session")
 	}
-	return connect(box, c, &ref)
+	return connect(box, &ref, opts)
 }
 
-func connect(box *enclave.Sandbox, c Config, ref *Ref) (*Session, error) {
+func connect(box *enclave.Sandbox, ref *Ref, opts []Option) (*Session, error) {
 	if box == nil || box.Ref().ID == "" {
 		return nil, driver.Invalid("bind agent session")
 	}
-	p := driver.ProviderOf(box)
-	dir := cmp.Or(c.Dir, "/tmp")
-	cmd := driver.Command{Argv: c.Worker, Dir: dir}
-	if cmd.Argv == nil && !c.ACP {
-		cmd.Argv = []string{"enclave-eino"}
-	}
-	if err := driver.ValidateCommand(cmd); err != nil {
-		return nil, err
-	}
-	req := c.request()
-	launch, err := runner.WorkerLaunch(cmd, req, c.ACP)
-	if err != nil {
-		return nil, err
-	}
-	client, err := runner.New(p, runner.Config{
-		Cwd: dir, Launch: launch,
-		MinimumTokenValidity: c.MinimumTokenValidity,
-		ProcessIdleTimeout:   c.IdleTimeout,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if ref == nil {
-		return &Session{session: client.NewSession(box.Ref()), defaults: req}, nil
-	}
-	session, err := client.OpenSession(*ref)
-	if err != nil {
-		return nil, err
-	}
-	return &Session{session: session, defaults: req}, nil
-}
-
-func (c Config) request() runner.Request {
-	req := runner.Request{
-		Model:      runner.ModelConfig{Name: c.Model.Name, BaseURL: c.Model.BaseURL, Auth: c.Model.Auth.binding()},
-		Settings:   runner.EinoSettings{Instructions: c.Instructions, LocalTools: c.LocalTools, MaxSteps: c.MaxSteps, Temperature: c.Temperature},
-		Permission: c.Permission,
-	}
-	for _, server := range c.MCP {
-		req.MCPServers = append(req.MCPServers, runner.MCPServer{Server: server.Server, Auth: server.Auth.binding()})
-	}
-	if c.Outbound != nil {
-		req.Outbound = make([]runner.EndpointCredential, len(c.Outbound))
-		for i, auth := range c.Outbound {
-			auth.External = true
-			req.Outbound[i] = auth.binding()
+	c := options{cmd: driver.Command{Argv: []string{"enclave-eino"}, Dir: "/tmp"}}
+	for _, apply := range opts {
+		if apply == nil {
+			return nil, driver.Invalid("nil agent option")
 		}
+		apply(&c)
 	}
-	return req
+	// A name alone selects a model on the worker's existing endpoint.
+	m := &c.req.Model
+	if !c.generic && m.Name != "" && m.BaseURL == "" && m.Auth == (runner.EndpointCredential{}) {
+		c.cmd.Env = map[string]string{"ENCLAVE_MODEL_NAME": m.Name}
+		m.Name = ""
+	}
+	if !c.generic && runner.ValidateEino(*m) != nil {
+		return nil, driver.Invalid("configure model name and endpoint")
+	}
+	if err := driver.ValidateCommand(c.cmd); err != nil {
+		return nil, err
+	}
+	launch, err := runner.WorkerLaunch(c.cmd, c.req, c.generic)
+	if err != nil {
+		return nil, err
+	}
+	c.client.Cwd, c.client.Launch = c.cmd.Dir, launch
+	client, err := runner.New(driver.ProviderOf(box), c.client)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{defaults: c.req}
+	if ref == nil {
+		s.session = client.NewSession(box.Ref())
+	} else if s.session, err = client.OpenSession(*ref); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // Ref includes the session ID once SessionReady has been emitted.
 func (s *Session) Ref() Ref { return s.session.Ref() }
 
-// Run sends a text prompt. A nil callback discards events.
-func (s *Session) Run(ctx context.Context, prompt string, emit func(Event) error) (Result, error) {
-	return s.Turn(ctx, Turn{Input: []acp.ContentBlock{acp.TextBlock(prompt)}}, emit)
+// OnEvent receives ordered updates. Returning an error at SessionReady prevents dispatch.
+type OnEvent func(Event) error
+
+// Run sends a text prompt. Omit the handler to discard events.
+func (s *Session) Run(ctx context.Context, prompt string, handlers ...OnEvent) (Result, error) {
+	return s.Turn(ctx, Turn{Input: []acp.ContentBlock{acp.TextBlock(prompt)}}, handlers...)
 }
 
-// Turn accepts ACP content, including attachments. Persist SessionReady
-// synchronously before returning from emit. Cancel via ctx. Do not replay
-// uncertain outcomes. Keep inputs immutable until return. In local history mode, returned
-// messages are shared with the session and must remain immutable.
-func (s *Session) Turn(ctx context.Context, t Turn, emit func(Event) error) (Result, error) {
+// Turn accepts attachments and caller-owned history. Handlers run in order
+// until one fails. Keep inputs and returned messages immutable.
+func (s *Session) Turn(ctx context.Context, t Turn, handlers ...OnEvent) (Result, error) {
 	req := s.defaults
 	req.TurnID, req.Input, req.History = t.ID, t.Input, t.History
-	return s.session.Run(ctx, req, emit)
+	if len(handlers) == 0 {
+		return s.session.Run(ctx, req, nil)
+	}
+	return s.session.Run(ctx, req, func(e Event) error {
+		for _, handle := range handlers {
+			if handle == nil {
+				continue
+			}
+			if err := handle(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Close releases local worker resources. The remote sandbox survives.

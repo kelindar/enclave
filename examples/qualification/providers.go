@@ -18,23 +18,22 @@ func providerClient(name string, env demo.Env) (agent.Provider, agent.Provision,
 	var provision agent.Provision
 	switch name {
 	case "upstash":
-		cfg := upstash.Config{APIKey: env.Get("UPSTASH_BOX_API_KEY"), BaseURL: env.Get("UPSTASH_BOX_BASE_URL")}
-		source = cfg.Provider()
+		key := env.Get("UPSTASH_BOX_API_KEY")
+		endpoint := upstash.WithEndpoint(env.Get("UPSTASH_BOX_BASE_URL"))
+		source = upstash.New(key, endpoint)
 		provision = func(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-			request := cfg
-			request.Headers = headers
-			request.Snapshot = env.Get("ENCLAVE_UPSTASH_SNAPSHOT_ID")
-			if request.Snapshot == "" {
-				request.Runtime = "node"
+			runtime := upstash.WithRuntime("node")
+			if id := env.Get("ENCLAVE_UPSTASH_SNAPSHOT_ID"); id != "" {
+				runtime = upstash.WithSnapshot(id)
 			}
-			return sandbox.Create(ctx, request.Provider(), opts.RequestID)
+			return sandbox.Create(ctx, upstash.New(key, endpoint, runtime, upstash.WithHeaders(headers)), opts.RequestID)
 		}
 	case "sprites":
 		source = sprites.New(env.Get("SPRITES_TOKEN"))
 	case "cloudflare":
 		source = cloudflare.New(env.Get("ENCLAVE_CLOUDFLARE_URL"), env.Get("ENCLAVE_CLOUDFLARE_TOKEN"))
 	case "munito":
-		source = munito.Config{APIKey: env.Get("MUNITO_API_KEY"), Endpoint: env.Get("MUNITO_ENDPOINT")}.Provider()
+		source = munito.New(env.Get("MUNITO_API_KEY"), munito.WithEndpoint(env.Get("MUNITO_ENDPOINT")))
 	default:
 		return nil, nil, errors.New("unknown sandbox provider")
 	}

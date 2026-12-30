@@ -35,17 +35,17 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	session, err := agent.New(box, agent.Config{})
+	session, err := agent.Create(box)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, session.Close()) }()
-	result, err := session.Run(ctx, os.Args[2], func(e agent.Event) error {
+	result, err := session.Run(ctx, os.Args[2], agent.OnEvent(func(e agent.Event) error {
 		if e.Type == agent.SessionReady {
 			return json.NewEncoder(os.Stderr).Encode(e.Session)
 		}
 		return nil
-	})
+	}))
 	if err != nil {
 		return err
 	}
