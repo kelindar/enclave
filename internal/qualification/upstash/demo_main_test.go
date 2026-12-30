@@ -27,7 +27,7 @@ func Example_upstash_files() {
 	demo.Check(c.ReadBase64File(ctx, ref, "blob", io.Discard))
 }
 
-func Example_upstash_snapshotsAndSchedules() {
+func Example_upstash_snapshots() {
 	ctx, c, ref := upstashExample()
 	snapshot := demo.Must(c.CreateSnapshot(ctx, ref, "before-change"))
 	_ = demo.Must(c.ListSnapshots(ctx, ref))
@@ -36,40 +36,6 @@ func Example_upstash_snapshotsAndSchedules() {
 	}))
 	demo.Check(c.Delete(ctx, restored))
 	demo.Check(c.DeleteSnapshot(ctx, ref, snapshot.ID))
-
-	schedule := demo.Must(c.CreateSchedule(ctx, ref, upstash.ScheduleOptions{
-		Cron: "*/5 * * * *", Command: []string{"go", "test", "./..."},
-	}))
-	_ = demo.Must(c.ListSchedules(ctx, ref))
-	_ = demo.Must(c.GetSchedule(ctx, ref, schedule.ID))
-	_ = demo.Must(c.UpdateSchedule(ctx, ref, schedule.ID, upstash.ScheduleUpdate{Cron: new("0 * * * *")}))
-	demo.Check(c.PauseSchedule(ctx, ref, schedule.ID))
-	demo.Check(c.ResumeSchedule(ctx, ref, schedule.ID))
-	demo.Check(c.DeleteSchedule(ctx, ref, schedule.ID))
-}
-
-func Example_upstash_browserAndGit() {
-	ctx, c, ref := upstashExample()
-	tab := demo.Must(c.CreateBrowserTab(ctx, ref, "https://example.com", upstash.BrowserTabOptions{}))
-	_ = demo.Must(c.ListBrowserTabs(ctx, ref))
-	_ = demo.Must(c.NavigateBrowserTab(ctx, ref, tab.ID, "https://example.com/docs"))
-	_ = demo.Must(c.BrowserTabContent(ctx, ref, tab.ID))
-	_ = demo.Must(c.ScreenshotBrowserTab(ctx, ref, tab.ID, upstash.BrowserScreenshotOptions{}))
-	_ = demo.Must(c.ScreenshotBrowserTabBase64(ctx, ref, tab.ID, upstash.BrowserScreenshotOptions{FullPage: true}))
-	_ = demo.Must(c.BrowserCDPURL(ctx, ref))
-	_ = demo.Must(c.BrowserScreencastURL(ctx, ref, tab.ID))
-	demo.Check(c.CloseBrowserTab(ctx, ref, tab.ID))
-
-	demo.Check(c.GitClone(ctx, ref, upstash.GitCloneOptions{Repo: "owner/repo"}))
-	_ = demo.Must(c.GitDiff(ctx, ref, "app"))
-	_ = demo.Must(c.GitStatus(ctx, ref, "app"))
-	_ = demo.Must(c.GitCommit(ctx, ref, upstash.GitCommitOptions{Message: "change"}))
-	_ = demo.Must(c.GitUpdateConfig(ctx, ref, upstash.GitConfigUpdate{UserName: "Example"}))
-	demo.Check(c.GitPush(ctx, ref, "main", "app"))
-	_ = demo.Must(c.GitCreatePR(ctx, ref, upstash.GitPROptions{Title: "Change"}))
-	_ = demo.Must(c.GitCreateIssue(ctx, ref, upstash.GitIssueOptions{Title: "Issue"}))
-	_ = demo.Must(c.GitExec(ctx, ref, []string{"status"}, "app"))
-	demo.Check(c.GitCheckout(ctx, ref, upstash.GitCheckoutOptions{Branch: "main"}))
 }
 
 func Example_upstash_nativeExecutionAndTerminal() {

@@ -59,6 +59,25 @@ func TestCreateRecovery(t *testing.T) {
 	require.Equal(t, "sbx_1", ref.ID)
 }
 
+func TestCreateCommand(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts CreateOptions
+		body string
+	}{
+		"argv":  {CreateOptions{Command: []string{"echo", "a b"}, Persistent: new(false)}, `{"command":["echo","a b"],"persistent":false}`},
+		"shell": {CreateOptions{Shell: "echo hello", TimeoutSeconds: 30}, `{"command":"echo hello","timeout":30}`},
+		"empty": {CreateOptions{Command: []string{}}, `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := testRoutes(t, conformance.Exchange{Request: "POST /sandboxes", JSON: tc.body, Response: `{"id":"sbx_1"}`})
+			_, err := client.CreateWithOptions(t.Context(), tc.opts)
+			require.NoError(t, err)
+		})
+	}
+	_, err := testRoutes(t).CreateWithOptions(t.Context(), CreateOptions{Command: []string{"echo"}, Shell: "echo"})
+	require.ErrorIs(t, err, sandbox.ErrInvalid)
+}
+
 func TestCoreExecFiles(t *testing.T) {
 	payload := []byte{0, 0xff, 1}
 	client := testRoutes(t,

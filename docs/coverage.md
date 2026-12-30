@@ -70,9 +70,9 @@ The SDK targets published provider interfaces reviewed in December 2026. The ini
 | Cloudflare | Native snapshot listing or live process recovery from snapshot | Missing | No matching native operation | Published API review |
 | Upstash | `Pause`, `Resume`, `CreateSnapshot`, `ListSnapshots`, `DeleteSnapshot`, `CreateFromSnapshot` | Provider-specific | Native lifecycle API | Live pending, including first-command egress after restore |
 | Upstash | `ListBoxes`, `ResolveName` | Provider-specific | Native lookup; named provisioning can be reconciled without retrying create | Lost create fixture; live pending |
-| Upstash | `OpenTerminal`, `UpdateNetworkPolicy`, file management, preview lifecycle, command schedules | Provider-specific | Native APIs | Parser and selected fixture checks; live pending |
+| Upstash | `OpenTerminal`, `UpdateNetworkPolicy`, file management, preview lifecycle | Provider-specific | Native APIs | Parser and selected fixture checks; live pending |
 | Upstash | `WriteFile`, `ReadFile`, `WriteBase64File`, `ReadBase64File` | Unified streaming plus provider-specific buffered JSON file operations | Native multipart upload and raw download for the shared methods | Binary fixtures pass; live multipart acceptance pending |
-| Upstash | Git and browser tabs, screenshots, and debugger connection URLs | Provider-specific | Native APIs | Selected request fixtures; live pending |
+| Upstash | Git, command schedules, browser tabs, screenshots, and debugger connection URLs | Test builds only | Native APIs | Offline request fixtures and compile-checked examples |
 | Upstash | Reattach after a live-shell disconnect | Missing | Connection-owned live shell | Published SDK review |
 | Sprites | `ListCheckpoints`, `CreateCheckpoint`, `RestoreCheckpoint` | Provider-specific | Native checkpoint API | [Live walkthrough](../internal/qualification/sprites/demo_main.go) passed on 2026-12-12, including file contents after restore |
 | Sprites | `GetCheckpoint` | Provider-specific | Native checkpoint API | Live pending |

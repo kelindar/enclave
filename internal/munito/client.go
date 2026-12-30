@@ -65,33 +65,11 @@ func New(config Config) (*Client, error) {
 
 // CreateOptions configures Munito templates, compute, persistence, and networking.
 type CreateOptions struct {
-	RequestID string
-	Template  string
+	RequestID string `json:"-"`
+	Template  string `json:"template,omitempty"`
 	// GPU requests one or more whole NVIDIA L4 GPUs. GPU sandboxes are
 	// ephemeral and cannot use custom templates, private networks, persistence,
 	// pause, resume, or fork.
-	GPU            *GPUOptions
-	Size           string
-	VCPUs          int
-	MemoryMiB      int
-	DiskGiB        int
-	TimeoutSeconds int
-	Env            map[string]string
-	Metadata       map[string]string
-	Internet       *bool
-	// Command is sent as Munito's argument-vector form. It does not invoke a
-	// shell implicitly.
-	Command     []string
-	Shell       string
-	Persistent  *bool
-	PublicPorts []int
-	SSHKeys     []string
-	Networks    []string
-	Hostname    string
-}
-
-type createRequest struct {
-	Template       string            `json:"template,omitempty"`
 	GPU            *GPUOptions       `json:"gpu,omitempty"`
 	Size           string            `json:"size,omitempty"`
 	VCPUs          int               `json:"vcpus,omitempty"`
@@ -101,36 +79,41 @@ type createRequest struct {
 	Env            map[string]string `json:"env,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	Internet       *bool             `json:"internet,omitempty"`
-	Command        any               `json:"command,omitempty"`
-	Persistent     *bool             `json:"persistent,omitempty"`
-	PublicPorts    []int             `json:"public_ports,omitempty"`
-	SSHKeys        []string          `json:"ssh_keys,omitempty"`
-	Networks       []string          `json:"networks,omitempty"`
-	Hostname       string            `json:"hostname,omitempty"`
+	// Command is sent as Munito's argument-vector form. It does not invoke a
+	// shell implicitly.
+	Command     []string `json:"-"`
+	Shell       string   `json:"-"`
+	Persistent  *bool    `json:"persistent,omitempty"`
+	PublicPorts []int    `json:"public_ports,omitempty"`
+	SSHKeys     []string `json:"ssh_keys,omitempty"`
+	Networks    []string `json:"networks,omitempty"`
+	Hostname    string   `json:"hostname,omitempty"`
+}
+
+// Munito accepts either an argument vector or a shell string under the same key.
+type createRequest struct {
+	CreateOptions
+	Command any `json:"command,omitempty"`
 }
 
 func (o CreateOptions) request() (createRequest, error) {
-	if o.RequestID != "" && strings.TrimSpace(o.RequestID) == "" {
-		return createRequest{}, invalid("create Munito sandbox", "request ID is blank")
-	}
-	if o.VCPUs < 0 || o.MemoryMiB < 0 || o.DiskGiB < 0 || o.TimeoutSeconds < 0 {
-		return createRequest{}, invalid("create Munito sandbox", "numeric settings cannot be negative")
-	}
-	if len(o.Command) != 0 && o.Shell != "" {
-		return createRequest{}, invalid("create Munito sandbox", "Command and Shell are mutually exclusive")
+	const op = "create Munito sandbox"
+	switch {
+	case o.RequestID != "" && strings.TrimSpace(o.RequestID) == "":
+		return createRequest{}, invalid(op, "request ID is blank")
+	case o.VCPUs < 0 || o.MemoryMiB < 0 || o.DiskGiB < 0 || o.TimeoutSeconds < 0:
+		return createRequest{}, invalid(op, "numeric settings cannot be negative")
+	case len(o.Command) != 0 && o.Shell != "":
+		return createRequest{}, invalid(op, "Command and Shell are mutually exclusive")
 	}
 	if err := validateGPUCreate(o); err != nil {
 		return createRequest{}, err
 	}
-	request := createRequest{
-		Template: o.Template, GPU: o.GPU, Size: o.Size, VCPUs: o.VCPUs, MemoryMiB: o.MemoryMiB,
-		DiskGiB: o.DiskGiB, TimeoutSeconds: o.TimeoutSeconds, Env: o.Env,
-		Metadata: o.Metadata, Internet: o.Internet, Persistent: o.Persistent,
-		PublicPorts: o.PublicPorts, SSHKeys: o.SSHKeys, Networks: o.Networks, Hostname: o.Hostname,
-	}
-	if len(o.Command) > 0 {
+	request := createRequest{CreateOptions: o}
+	switch {
+	case len(o.Command) > 0:
 		request.Command = o.Command
-	} else if o.Shell != "" {
+	case o.Shell != "":
 		request.Command = o.Shell
 	}
 	return request, nil
@@ -424,11 +407,11 @@ func (c *Client) ResumeSandbox(ctx context.Context, ref sandbox.SandboxRef) erro
 
 // ForkOptions selects the number and lifetime of native Munito forks.
 type ForkOptions struct {
-	Count          int
-	TimeoutSeconds int
-	Persistent     *bool
+	Count          int   `json:"count,omitempty"`
+	TimeoutSeconds int   `json:"timeout,omitempty"`
+	Persistent     *bool `json:"persistent,omitempty"`
 	// Memory defaults to provider behavior. False forks the disk and starts a fresh process tree.
-	Memory *bool
+	Memory *bool `json:"memory,omitempty"`
 }
 
 // Fork creates independent sandboxes from saved state. The provider creates
@@ -436,13 +419,7 @@ type ForkOptions struct {
 func (c *Client) Fork(ctx context.Context, ref sandbox.SandboxRef, opts ForkOptions) ([]sandbox.SandboxRef, error) {
 	target := sandboxRoute(ref).RejectIf(opts.Count < 0 || opts.TimeoutSeconds < 0,
 		"fork Munito sandbox", "count and timeout cannot be negative").Append("/fork")
-	request := struct {
-		Count          int   `json:"count,omitempty"`
-		TimeoutSeconds int   `json:"timeout,omitempty"`
-		Persistent     *bool `json:"persistent,omitempty"`
-		Memory         *bool `json:"memory,omitempty"`
-	}{opts.Count, opts.TimeoutSeconds, opts.Persistent, opts.Memory}
-	raw, err := jsonCall[json.RawMessage](ctx, c, http.MethodPost, target, "encode Munito fork", request)
+	raw, err := jsonCall[json.RawMessage](ctx, c, http.MethodPost, target, "encode Munito fork", opts)
 	if err != nil {
 		return nil, err
 	}
