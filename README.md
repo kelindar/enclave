@@ -25,11 +25,11 @@ reopen it when the next message arrives.
 
 ## Quick Start
 
-Requires Go 1.26 or later. This example uses the new `Create` and `Close`
-API on `main`. See the [migration guide](docs/api.md) if you use v0.1.0.
+Requires Go 1.26 or later. Install the SDK and the driver you use.
+Upgrading from v0.1.0? See the [v0.2.0 migration guide](https://github.com/kelindar/enclave/blob/v0.2.0/docs/api.md).
 
 ```sh
-go get github.com/kelindar/enclave@main github.com/kelindar/enclave/driver/sprites@main
+go get github.com/kelindar/enclave@v0.2.0 github.com/kelindar/enclave/driver/sprites@v0.2.0
 ```
 
 Set `SPRITES_TOKEN` in your environment. This example creates
@@ -82,12 +82,12 @@ errors, use a named return `(err error)` and
 
 <!-- Sprites icon from https://github.com/superfly/sprites-docs/blob/main/images/favicon.svg -->
 
-| Provider | Constructor | Example | Documentation |
-|---|---|---|---|
-| [<img src=".github/sprites.svg" width="24" alt=""> Sprites](https://sprites.dev/) | `sprites.New(token)` | [`sprites`](examples/sprites) | [Sprites docs](https://docs.sprites.dev/) |
-| [<img src=".github/upstash.svg" width="24" alt=""> Upstash Box](https://upstash.com/box) | `upstash.New(key)` | [`upstash`](examples/upstash) | [Box docs](https://upstash.com/docs/box) |
-| [<img src=".github/munito.svg" width="88" alt="Munito">](https://munito.ai/) | `munito.New(key)` | [`munito`](examples/munito) | [Munito docs](https://docs.munito.ai/) |
-| [<img src=".github/cloudflare.png" width="24" alt=""> Cloudflare](https://sandbox.cloudflare.com/) | `cloudflare.New(endpoint, token)` | [`cloudflare`](examples/cloudflare) | [Bridge setup](docs/cloudflare-bridge.md) · [SDK docs](https://developers.cloudflare.com/sandbox/) |
+| Provider | Constructor | Documentation |
+|---|---|---|
+| [<img src=".github/sprites.svg" width="24" alt=""> Sprites](https://sprites.dev/) | `sprites.New(token)` | [Sprites docs](https://docs.sprites.dev/) |
+| [<img src=".github/upstash.svg" width="24" alt=""> Upstash Box](https://upstash.com/box) | `upstash.New(key)` | [Box docs](https://upstash.com/docs/box) |
+| [<img src=".github/munito.svg" width="88" alt="Munito">](https://munito.ai/) | `munito.New(key)` | [Munito docs](https://docs.munito.ai/) |
+| [<img src=".github/cloudflare.png" width="24" alt=""> Cloudflare](https://sandbox.cloudflare.com/) | `cloudflare.New(endpoint, token)` | [Bridge setup](driver/cloudflare/README.md) · [SDK docs](https://developers.cloudflare.com/sandbox/) |
 
 Pass options after the required credentials. For example, start a Munito
 workspace from a template with internet access disabled.
@@ -98,24 +98,22 @@ provider := munito.New(key, munito.WithTemplate("go"), munito.WithOffline())
 
 All drivers accept `WithHTTPClient(client)` for API calls. Sprites, Munito
 and Upstash also accept `WithEndpoint(url)`. Cloudflare requires its bridge
-endpoint as the first argument. See [driver options](docs/api.md#provider-specific-features)
-for snapshots, network policies and persistence.
+endpoint as the first argument. Upstash supports `WithRuntime`, `WithSnapshot`,
+`WithHeaders` and `WithAllowedDomains`. Munito offers `WithPersistent()`.
+Use `sprites.AllowDomains(ctx, box, hosts)` to update a Sprite's network policy.
 
-Each driver is a Go module under `github.com/kelindar/enclave/driver/`.
-Until the next release, use `@main` for both the SDK and the driver to get the options shown here.
-Set `SPRITES_TOKEN`, `UPSTASH_BOX_API_KEY` or `MUNITO_API_KEY` for your
-chosen provider. Cloudflare uses `ENCLAVE_CLOUDFLARE_URL` and
-`ENCLAVE_CLOUDFLARE_TOKEN` for a deployed bridge.
+Set `SPRITES_TOKEN`, `UPSTASH_BOX_API_KEY` or `MUNITO_API_KEY`. Cloudflare
+requires `ENCLAVE_CLOUDFLARE_URL` and `ENCLAVE_CLOUDFLARE_TOKEN`.
+The [sandbox example](examples/sandbox) reads the environment first and
+falls back to a local [`.env`](.env.example). From the repository root, run
 
-From the repository root, run `go run ./examples/sprites` or replace
-`sprites` with `upstash`, `munito` or `cloudflare`. The examples read
-[environment variables](.env.example) before the local `.env` file.
-They print a recovery name and reference, wait for provisioning, run a
-command, verify a binary file and attempt deletion. Provider charges may apply.
+```sh
+go run ./examples/sandbox sprites
+```
 
-See [testing a Go pull request](docs/pull-requests.md) for a complete example.
-Live provider and worker coverage varies. Check the [qualification record](docs/coverage.md)
-before choosing a driver.
+Choose `sprites`, `upstash`, `munito` or `cloudflare`. The example prints a
+recovery reference, runs a command, checks a binary file and requests deletion.
+Provider charges may apply.
 
 ## Workspace Lifecycle
 
@@ -197,8 +195,20 @@ disconnects the PTY.
 
 ## Agent Sessions
 
-[Install the worker](docs/agent-guide.md) and configure its model. With
-`enclave-eino` on the sandbox's PATH, import
+Build the default worker for the sandbox CPU. Use `arm64` for aarch64.
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o enclave-eino ./cmd/enclave-eino
+```
+
+For versioned builds, add `-ldflags="-X main.workerVersion=$VERSION"` to
+`go build` and verify the SHA-256 checksum after transfer.
+Install the binary on the sandbox's PATH. Configure `ENCLAVE_MODEL_URL`,
+`ENCLAVE_MODEL_NAME` and, if needed, `ENCLAVE_MODEL_TOKEN` in the worker
+environment. Keep secrets out of snapshots. For a different ACP worker,
+pass `agent.WithACP(argv...)`.
+
+In your Go application, import
 `github.com/kelindar/enclave/agent` and start a session.
 
 ```go
@@ -226,6 +236,13 @@ opts := []agent.Option{
 session, err := agent.Create(box, opts...)
 ```
 
+Use `agent.WithSettings(agent.Settings{IdleTimeout: time.Minute})` to reuse
+a worker between turns. The default starts a fresh worker per turn.
+For rotating credentials, set `ModelURL` to an explicit HTTPS endpoint
+and `ModelAuth` to an `agent.Credential` with a token callback.
+Local tools are disabled by default. Tools you enable with `WithLocalTools`
+inherit the sandbox's permissions and can access paths outside the working directory.
+
 `result.Text()` joins the text blocks in order. Use `result.Output` for
 attachments and other content. For streaming, pass `onEvent`
 after the prompt. Save the reference synchronously at `agent.SessionReady`.
@@ -243,14 +260,53 @@ first resumed Eino turn and every subsequent turn. An empty slice starts
 with no history. See the [agent example](examples/agent/main.go) and
 [chat runner](internal/qualification/chatrunner/runner.go).
 
+The agent example uses an existing Sprite with the worker installed.
+Export `SPRITES_TOKEN` and pass the saved reference as JSON.
+
+```sh
+go run ./examples/agent "$SANDBOX_REF" "Explain this project"
+```
+
+## Benchmarks
+
+Run the [SDK benchmarks](cmd/bench) twice from the same directory on the same machine.
+
+```sh
+go run ./cmd/bench
+go run ./cmd/bench -n
+```
+
+[kelindar/bench](https://github.com/kelindar/bench) saves the first run in
+`bench.gob`. Use `-n` to compare without overwriting it or `-bench Read`
+to select a prefix. The file is local and ignored by Git.
+
+The suite measures SDK and Cloudflare driver overhead with in-memory HTTP
+responses, including command output decoding and 4 KiB file transfers.
+Agent setup measures session creation and cleanup before the first prompt.
+No credentials, network calls to providers or model inference are involved.
+
 ## Testing
 
-Run `./scripts/test.sh` and `./scripts/test.sh -race` to cover the SDK, examples and four driver modules. The Go workspace lets you run the examples from the repository root. Use `GOWORK=off go test ./...` to test the SDK in isolation. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.
+Go skips nested modules. From the repository root, run the full suite with
+
+```sh
+for dir in . driver/* examples cmd/bench; do
+    (cd "$dir" && go test -race ./...) || exit 1
+done
+```
+
+[Provider checks](examples/internal/qualification) run offline by default.
+Live tests require explicit opt-in and may incur charges. For example,
+export `SPRITES_TOKEN` and run the real worker with a test model in a disposable Sprite.
+
+```sh
+ENCLAVE_LIVE=1 go test ./examples/internal/qualification -run '^TestLiveEino$/^Sprites$' -count=1 -v
+```
 
 ## Publishing a release
 
 In [Actions → Release](https://github.com/kelindar/enclave/actions/workflows/release.yml), select **Run workflow** on the default branch and enter the next stable version, including the `v` prefix. The workflow tests the workspace, tags the SDK, then updates and tests each driver against the published SDK. It pushes one dependency commit and all driver tags together. The default branch must allow pushes from GitHub Actions.
 
-For example, `v0.1.1` produces an SDK release titled `v0.1.1` and an Upstash release titled `v0.1.1-upstash` with the Go module tag `driver/upstash/v0.1.1`. The SDK stays marked as latest.
+For example, `v0.2.0` produces an SDK release titled `v0.2.0` and an Upstash release titled `v0.2.0-upstash` with the Go module tag `driver/upstash/v0.2.0`. The SDK stays marked as latest.
 
 If publishing is interrupted, re-run the original workflow run to use the same source commit. Existing tags stay in place and the workflow skips published releases.

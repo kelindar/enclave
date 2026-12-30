@@ -42,31 +42,29 @@ release() {
     fi
 }
 
-./scripts/test.sh
+for dir in . "${drivers[@]}" examples cmd/bench; do
+    (cd "$dir" && go test ./...)
+done
 git push origin "HEAD:refs/tags/$version"
 release "$version" "$version" true "$sdk"
 
 # Resolve the new tag directly, bypassing workspace overrides and proxy lag.
 export GOWORK=off GONOPROXY=$sdk
-for dir in "${drivers[@]}"; do
+for dir in "${drivers[@]}" examples cmd/bench; do
     (
         cd "$dir"
         go mod edit -require="$sdk@$version"
         go mod tidy
-        [[ $(go list -m "$sdk") == "$sdk $version" ]] || fail "$dir did not select $version"
+        [[ $(go list -m -f '{{.Version}}' "$sdk") == "$version" ]] || fail "$dir did not select $version"
         go test -mod=readonly ./...
         go vet ./...
     )
     git add "$dir/go.mod" "$dir/go.sum"
 done
 
-# The examples import all drivers, so their minimum SDK version moves too.
-(cd examples && go mod tidy && go test -mod=readonly ./...)
-git add examples/go.mod examples/go.sum
-
 if [[ -z $published ]]; then
     git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-        commit -m "Require Enclave SDK $version in all drivers"
+        commit -m "Require Enclave SDK $version in all modules"
     git push --atomic origin "HEAD:refs/heads/$branch" "${tags[@]}"
 else
     git diff --cached --exit-code "$published" || fail "Published driver tree differs"
