@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/enclave.svg" width="280" alt="Enclave">
+  <img src=".github/enclave.png" width="300" alt="Enclave">
   <br>
   <img src="https://img.shields.io/github/go-mod/go-version/kelindar/enclave" alt="Go version">
   <a href="https://pkg.go.dev/github.com/kelindar/enclave"><img src="https://pkg.go.dev/badge/github.com/kelindar/enclave.svg" alt="Go reference"></a>
@@ -20,7 +20,7 @@ reopen it when the next message arrives.
 - **[Agent sessions](#agent-sessions)** stream events and resume conversations from saved history.
 
 <p align="center">
-  <img src=".github/lifecycle.svg" width="900" alt="By default Close requests deletion of an unnamed sandbox. A named sandbox survives Close and can be opened again with its saved reference.">
+  <img src=".github/architecture.svg" width="900" alt="The Go application uses the Enclave SDK and one provider driver to run commands, access files and optionally run an ACP worker in a remote Linux sandbox.">
 </p>
 
 ## Quick Start
