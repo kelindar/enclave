@@ -163,7 +163,7 @@ func TestLostSnapshotResponse(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "journal")
 	var state savedState
 	restore := func(ctx context.Context, o sandbox.CreateOptions, h map[string]map[string]string) (sandbox.SandboxRef, error) {
-		return sandbox.Create(ctx, upstash.Config{APIKey: "fixture", Snapshot: "seed", Headers: h}.Provider(), o.RequestID)
+		return sandbox.Create(ctx, upstash.New("fixture", upstash.WithSnapshot("seed"), upstash.WithHeaders(h)), o.RequestID)
 	}
 	client, err := agent.New(p, agent.Config{Cwd: "/tmp", Launch: agent.EinoLaunch(sandbox.Command{Argv: []string{"worker"}}), Provision: state.trackCreation(file, "upstash", p, restore)})
 	require.NoError(t, err)

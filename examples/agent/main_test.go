@@ -73,7 +73,7 @@ func TestLiveGateway(t *testing.T) {
 	result := runLiveInitial(t, ctx, client, provider, request)
 	t.Logf("Initial turn duration: %s", time.Since(start))
 	saved := result.Session
-	require.True(t, strings.Contains(liveOutput(result), os.Getenv("ENCLAVE_AGENT_EXPECTED")), "model did not produce the expected MCP response")
+	require.True(t, strings.Contains(result.Text(), os.Getenv("ENCLAVE_AGENT_EXPECTED")), "model did not produce the expected MCP response")
 	request.Create = sandbox.CreateOptions{}
 	request.Session = &saved
 	request.Input = []acp.ContentBlock{acp.TextBlock("Repeat the answer from the previous turn.")}
@@ -82,7 +82,7 @@ func TestLiveGateway(t *testing.T) {
 	warm, err := client.Run(ctx, request, nil)
 	require.NoError(t, err)
 	require.Equal(t, saved, warm.Session)
-	require.Contains(t, liveOutput(warm), os.Getenv("ENCLAVE_AGENT_EXPECTED"))
+	require.Contains(t, warm.Text(), os.Getenv("ENCLAVE_AGENT_EXPECTED"))
 	t.Logf("Warm turn duration: %s", time.Since(start))
 	request.History = append(request.History, warm.Messages...)
 	require.NoError(t, client.Close())
@@ -94,7 +94,7 @@ func TestLiveGateway(t *testing.T) {
 	t.Logf("Cold continuation duration: %s", time.Since(start))
 	require.NoError(t, err)
 	require.Equal(t, saved, result.Session)
-	require.True(t, strings.Contains(liveOutput(result), os.Getenv("ENCLAVE_AGENT_EXPECTED")), "agent session did not retain the prior answer")
+	require.True(t, strings.Contains(result.Text(), os.Getenv("ENCLAVE_AGENT_EXPECTED")), "agent session did not retain the prior answer")
 }
 
 func runLiveInitial(t *testing.T, ctx context.Context, client *agent.Client, provider sandbox.Provider, request agent.Request) agent.Result {
@@ -115,16 +115,6 @@ func runLiveInitial(t *testing.T, ctx context.Context, client *agent.Client, pro
 	return result
 }
 
-func liveOutput(result agent.Result) string {
-	var answer strings.Builder
-	for _, part := range result.Output {
-		if part.Text != nil {
-			answer.WriteString(part.Text.Text)
-		}
-	}
-	return answer.String()
-}
-
 func liveProvider(t *testing.T, name string) (agent.Provider, sandbox.CreateOptions, agent.Provision) {
 	t.Helper()
 	var source sandbox.Source
@@ -133,12 +123,12 @@ func liveProvider(t *testing.T, name string) (agent.Provider, sandbox.CreateOpti
 	switch name {
 	case "Upstash":
 		conformance.RequireLive(t, "UPSTASH_BOX_API_KEY")
-		cfg := upstash.Config{APIKey: os.Getenv("UPSTASH_BOX_API_KEY"), BaseURL: os.Getenv("UPSTASH_BOX_BASE_URL"), Runtime: "node"}
-		source = cfg.Provider()
+		key := os.Getenv("UPSTASH_BOX_API_KEY")
+		endpoint := upstash.WithEndpoint(os.Getenv("UPSTASH_BOX_BASE_URL"))
+		source = upstash.New(key, endpoint, upstash.WithRuntime("node"))
 		provision = func(ctx context.Context, _ sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-			turn := cfg
-			turn.Headers = headers
-			return sandbox.Create(ctx, turn.Provider(), conformance.RandomName("enclave-agent-"))
+			p := upstash.New(key, endpoint, upstash.WithRuntime("node"), upstash.WithHeaders(headers))
+			return sandbox.Create(ctx, p, conformance.RandomName("enclave-agent-"))
 		}
 	case "Sprites":
 		conformance.RequireLive(t, "SPRITES_TOKEN")
@@ -150,7 +140,7 @@ func liveProvider(t *testing.T, name string) (agent.Provider, sandbox.CreateOpti
 		opts = conformance.RecoveryOptions()
 	case "Munito":
 		conformance.RequireLive(t, "MUNITO_API_KEY")
-		source = munito.Config{APIKey: os.Getenv("MUNITO_API_KEY"), Endpoint: os.Getenv("MUNITO_ENDPOINT")}.Provider()
+		source = munito.New(os.Getenv("MUNITO_API_KEY"), munito.WithEndpoint(os.Getenv("MUNITO_ENDPOINT")))
 		opts = conformance.RecoveryOptions()
 	default:
 		t.Fatalf("unknown provider %s", strings.TrimSpace(name))
@@ -245,7 +235,7 @@ func TestLiveEino(t *testing.T) {
 				start := time.Now()
 				result, err := client.Run(ctx, request, nil)
 				require.NoError(t, err)
-				require.Equal(t, fmt.Sprintf("fixture-value-%d", turn), liveOutput(result))
+				require.Equal(t, fmt.Sprintf("fixture-value-%d", turn), result.Text())
 				require.Len(t, result.Messages, 4)
 				require.Len(t, result.Messages[1].ToolCalls, 1)
 				require.Equal(t, result.Messages[1].ToolCalls[0].ID, result.Messages[2].ToolCallID)
@@ -410,8 +400,9 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 	config := agent.Config{Cwd: "/tmp", ProcessIdleTimeout: time.Minute, MinimumTokenValidity: time.Minute, Launch: agent.EinoLaunch(sandbox.Command{Argv: []string{"/usr/local/bin/enclave-eino"}}),
 		Provision: func(ctx context.Context, o sandbox.CreateOptions, h map[string]map[string]string) (sandbox.SandboxRef, error) {
 			t.Logf("restore recovery name %s", o.RequestID)
-			cfg := upstash.Config{APIKey: os.Getenv("UPSTASH_BOX_API_KEY"), BaseURL: os.Getenv("UPSTASH_BOX_BASE_URL"), Snapshot: os.Getenv("ENCLAVE_UPSTASH_SNAPSHOT_ID"), Headers: h, AllowedDomains: []string{host, probe}}
-			ref, err := sandbox.Create(ctx, cfg.Provider(), o.RequestID)
+			provider := upstash.New(os.Getenv("UPSTASH_BOX_API_KEY"), upstash.WithEndpoint(os.Getenv("UPSTASH_BOX_BASE_URL")),
+				upstash.WithSnapshot(os.Getenv("ENCLAVE_UPSTASH_SNAPSHOT_ID")), upstash.WithHeaders(h), upstash.WithAllowedDomains(host, probe))
+			ref, err := sandbox.Create(ctx, provider, o.RequestID)
 			conformance.CleanupSandbox(t, p, ref)
 			return ref, err
 		}}
@@ -468,7 +459,7 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 		result, err := run(ctx, fmt.Sprintf("turn %d", n))
 		require.NoError(t, err)
 		require.True(t, result.Complete())
-		require.True(t, liveOutput(result) == fmt.Sprintf("fixture-value-%d", n))
+		require.True(t, result.Text() == fmt.Sprintf("fixture-value-%d", n))
 		require.Equal(t, int(wantCalls), tools)
 		require.Equal(t, wantCalls, gateway.Calls.Load())
 		if n == 2 {
@@ -480,7 +471,7 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 		req.Outbound = nil
 		req.History = append(req.History, result.Messages...)
 		require.NoError(t, agent.ValidateHistory(req.History))
-		req.History[len(req.History)-1].Content = "caller-history " + liveOutput(result)
+		req.History[len(req.History)-1].Content = "caller-history " + result.Text()
 		ref := result.Session.Sandbox
 		if n != 2 {
 			probed.Store(false)
@@ -514,7 +505,7 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 			require.True(t, cold.Complete() && gateway.SawHistory.Load())
 			req.History = append(req.History, cold.Messages...)
 			require.NoError(t, agent.ValidateHistory(req.History))
-			req.History[len(req.History)-1].Content = "caller-history " + liveOutput(cold)
+			req.History[len(req.History)-1].Content = "caller-history " + cold.Text()
 			_, err = run(ctx, "auth-turn")
 			require.ErrorIs(t, err, sandbox.ErrAuth)
 			req.Outbound = bind(1)

@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
+	"time"
 
 	driver "github.com/kelindar/enclave/internal/driver"
 )
@@ -16,47 +18,94 @@ type Provider = driver.Source
 type binding = driver.Binding
 
 // Sandbox binds a remote workspace to its provider. Save Ref for recovery.
-// It owns no local resources. Only Delete destroys the remote workspace.
+// Use the returned pointer to share a handle. Do not copy it.
 type Sandbox struct {
 	binding
 	ref Ref
+
+	mu            sync.Mutex
+	deleteOnClose bool
+	closeErr      error
 }
 
-// New creates a workspace. Supply one fresh, saved name for durable recovery.
-// On failure a non-nil handle may contain a partial reference.
-func New(ctx context.Context, p Provider, names ...string) (*Sandbox, error) {
-	var name string
-	switch len(names) {
-	case 0:
-	case 1:
-		name = names[0]
-		if name == "" {
-			return nil, driver.Invalid("empty recovery name")
+type options struct {
+	name          string
+	deleteOnClose *bool
+}
+
+// Option configures a sandbox handle.
+type Option func(*options) error
+
+// WithName gives Create a fresh recovery name. Named workspaces survive Close by default.
+func WithName(name string) Option {
+	return func(o *options) error {
+		if name == "" || o.name != "" {
+			return driver.Invalid("expected one nonempty recovery name")
 		}
-	default:
-		return nil, driver.Invalid("multiple recovery names")
+		o.name = name
+		return nil
+	}
+}
+
+// WithDeleteOnClose overrides whether Close destroys the remote workspace.
+func WithDeleteOnClose(enabled bool) Option {
+	return func(o *options) error {
+		o.deleteOnClose = &enabled
+		return nil
+	}
+}
+
+func configure(opts []Option) (options, error) {
+	var o options
+	for _, apply := range opts {
+		if apply == nil {
+			return o, driver.Invalid("nil sandbox option")
+		}
+		if err := apply(&o); err != nil {
+			return o, err
+		}
+	}
+	return o, nil
+}
+
+// Create provisions a temporary workspace. Defer Close after success.
+// WithName makes it durable by default. On error a non-nil handle may
+// contain a partial reference for recovery and never deletes on Close.
+func Create(ctx context.Context, p Provider, opts ...Option) (*Sandbox, error) {
+	o, err := configure(opts)
+	if err != nil {
+		return nil, err
 	}
 	conn, err := driver.Bind(p)
 	if err != nil {
 		return nil, err
 	}
-	ref, err := driver.Create(ctx, p, name)
+	ref, err := driver.Create(ctx, p, o.name)
 	if err != nil && ref == (Ref{}) {
 		return nil, err
 	}
-	return &Sandbox{conn, ref}, err
+	remove := o.name == ""
+	if o.deleteOnClose != nil {
+		remove = *o.deleteOnClose
+	}
+	return &Sandbox{binding: conn, ref: ref, deleteOnClose: err == nil && remove}, err
 }
 
-// Open checks the saved reference without creating or resuming a workspace.
-func Open(ctx context.Context, p Provider, ref Ref) (*Sandbox, error) {
+// Open checks a saved reference without creating or resuming a workspace.
+// Close preserves the workspace unless WithDeleteOnClose(true) is supplied.
+func Open(ctx context.Context, p Provider, ref Ref, opts ...Option) (*Sandbox, error) {
+	o, err := configure(opts)
+	if err != nil {
+		return nil, err
+	}
+	if ref.ID == "" || o.name != "" {
+		return nil, driver.Invalid("open requires a saved reference, not a name")
+	}
 	conn, err := driver.Bind(p)
 	if err != nil {
 		return nil, err
 	}
-	if ref.ID == "" {
-		return nil, driver.Invalid("open sandbox")
-	}
-	box := &Sandbox{conn, ref}
+	box := &Sandbox{binding: conn, ref: ref, deleteOnClose: o.deleteOnClose != nil && *o.deleteOnClose}
 	if _, err := box.Status(ctx); err != nil {
 		return nil, err
 	}
@@ -66,8 +115,28 @@ func Open(ctx context.Context, p Provider, ref Ref) (*Sandbox, error) {
 // Ref returns a serializable reference.
 func (b *Sandbox) Ref() Ref { return b.ref }
 
-// Delete destroys the remote workspace.
-func (b *Sandbox) Delete(ctx context.Context) error { return driver.ProviderOf(b).Delete(ctx, b.ref) }
+// Close deletes a temporary sandbox once, with an independent 30-second timeout.
+// Repeated calls return the same result. Close is a no-op for durable handles.
+func (b *Sandbox) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.deleteOnClose {
+		b.deleteOnClose = false
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		b.closeErr = driver.ProviderOf(b).Delete(ctx, b.ref)
+	}
+	return b.closeErr
+}
+
+// Delete explicitly destroys the workspace and disables automatic deletion,
+// even on error. Reconcile uncertain outcomes before retrying.
+func (b *Sandbox) Delete(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.deleteOnClose = false
+	return driver.ProviderOf(b).Delete(ctx, b.ref)
+}
 
 // Exec runs an argument vector directly. Inspect Result for status and truncation.
 func (b *Sandbox) Exec(ctx context.Context, cmd Command) (Result, error) {
@@ -101,10 +170,10 @@ func commandError(result Result, err error) error {
 	}
 }
 
-// Read loads a file into memory. Use File for large files.
+// Read loads a file into memory. Use Download for large files.
 func (b *Sandbox) Read(ctx context.Context, path string) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := b.File(path).Read(ctx, &buf); err != nil {
+	if err := b.Download(ctx, path, &buf); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -112,7 +181,7 @@ func (b *Sandbox) Read(ctx context.Context, path string) ([]byte, error) {
 
 // Write uploads data synchronously.
 func (b *Sandbox) Write(ctx context.Context, path string, data []byte) error {
-	return b.File(path).Write(ctx, bytes.NewReader(data))
+	return b.Upload(ctx, path, bytes.NewReader(data))
 }
 
 // Status queries the current state without resuming the sandbox.
@@ -120,21 +189,12 @@ func (b *Sandbox) Status(ctx context.Context) (Status, error) {
 	return driver.ProviderOf(b).Status(ctx, b.ref)
 }
 
-// File selects a remote path for streaming transfers. No open or close is required.
-func (b *Sandbox) File(path string) File { return File{b, path} }
-
-// File streams data without buffering the entire file in memory.
-type File struct {
-	box  *Sandbox
-	path string
+// Upload streams src to path. Failure may leave a partial file.
+func (b *Sandbox) Upload(ctx context.Context, path string, src io.Reader) error {
+	return driver.ProviderOf(b).WriteFile(ctx, b.ref, path, src)
 }
 
-// Write uploads src synchronously. Failure may leave a partial file.
-func (f File) Write(ctx context.Context, src io.Reader) error {
-	return driver.ProviderOf(f.box).WriteFile(ctx, f.box.ref, f.path, src)
-}
-
-// Read copies the file to dst synchronously.
-func (f File) Read(ctx context.Context, dst io.Writer) error {
-	return driver.ProviderOf(f.box).ReadFile(ctx, f.box.ref, f.path, dst)
+// Download streams path to dst without buffering the entire file.
+func (b *Sandbox) Download(ctx context.Context, path string, dst io.Writer) error {
+	return driver.ProviderOf(b).ReadFile(ctx, b.ref, path, dst)
 }

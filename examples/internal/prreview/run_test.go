@@ -18,9 +18,7 @@ func TestOfflineBridge(t *testing.T) {
 	const testEnvironment = `"dir":"/tmp/enclave-pr","env":{"GOPROXY":"off","GOWORK":"off"}`
 	capabilities := conformance.Exchange{Request: "GET /v1/capabilities", Response: `{"version":1}`}
 	coverage := base64.StdEncoding.EncodeToString([]byte("total:\t(statements)\t92.9%\n"))
-	previous := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = previous })
-	http.DefaultTransport = conformance.HTTP(t, nil,
+	transport := conformance.HTTP(t, nil,
 		capabilities,
 		conformance.Exchange{Request: "PUT " + sandboxURL, JSON: `{}`, Status: http.StatusNoContent},
 		conformance.Exchange{Request: "GET " + sandboxURL, Response: `{"state":"running"}`},
@@ -47,7 +45,7 @@ func TestOfflineBridge(t *testing.T) {
 		conformance.Exchange{Request: "GET /repos/owner/project/pulls/12", Response: `{"head":{"sha":"` + sha + `","repo":{"full_name":"fork/project"}}}`},
 		conformance.Exchange{Request: "GET /repos/fork/project/tarball/" + sha, Response: "commit archive"},
 	)
-	result, err := run(Sandbox{Provider: cloudflare.New("https://bridge.example", "fixture"), RecoveryInput: "pr-sandbox", Offline: true}, gh, pullRequest{repo: "owner/project", number: "12"}, false, gh.archive)
+	result, err := run(Sandbox{Provider: cloudflare.New("https://bridge.example", "fixture", cloudflare.WithHTTPClient(&http.Client{Transport: transport})), RecoveryInput: "pr-sandbox", Offline: true}, gh, pullRequest{repo: "owner/project", number: "12"}, false, gh.archive)
 	require.NoError(t, err)
 	require.Equal(t, report{coverage: "92.9%"}, result)
 }

@@ -3,33 +3,68 @@ package upstash
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/kelindar/enclave"
 	native "github.com/kelindar/enclave/driver/upstash/internal/upstash"
 	driver "github.com/kelindar/enclave/internal/driver"
 )
 
-// New uses the default region and runtime.
-func New(key string) enclave.Provider { return Config{APIKey: key}.Provider() }
+// Option configures New. HTTP options do not affect WebSocket connections.
+type Option func(*options)
 
-// Config selects a region, runtime or prepared worker snapshot. Headers are
-// injected outside the sandbox at creation. Do not mutate them during use.
-type Config struct {
-	APIKey, BaseURL, Runtime, Snapshot string
-	Headers                            map[string]map[string]string
-	AllowedDomains                     []string
+type options struct {
+	native.Config
+	create   native.CreateOptions
+	snapshot string
 }
 
-func (c Config) Provider() enclave.Provider {
-	p, err := native.New(native.Config{APIKey: c.APIKey, BaseURL: c.BaseURL})
+// WithHTTPClient supplies the HTTP client for API requests.
+func WithHTTPClient(client *http.Client) Option {
+	return func(o *options) { o.HTTPClient = client }
+}
+
+// WithEndpoint overrides the default API endpoint.
+func WithEndpoint(url string) Option {
+	return func(o *options) { o.BaseURL = url }
+}
+
+// WithRuntime selects the runtime for a new box.
+func WithRuntime(runtime string) Option {
+	return func(o *options) { o.create.Runtime = runtime }
+}
+
+// WithSnapshot restores new boxes from the specified snapshot.
+func WithSnapshot(id string) Option { return func(o *options) { o.snapshot = id } }
+
+// WithHeaders injects headers outside the sandbox. Keep the map immutable.
+func WithHeaders(headers map[string]map[string]string) Option {
+	return func(o *options) { o.create.AttachHeaders = headers }
+}
+
+// WithAllowedDomains restricts outbound traffic to the listed domains.
+func WithAllowedDomains(hosts ...string) Option {
+	return func(o *options) {
+		o.create.NetworkPolicy = &native.NetworkPolicy{Mode: "custom", AllowedDomains: hosts}
+	}
+}
+
+// New configures an Upstash Box provider.
+func New(key string, opts ...Option) enclave.Provider {
+	o := options{Config: native.Config{APIKey: key}}
+	for _, apply := range opts {
+		if apply == nil {
+			return driver.Configure(nil, driver.Invalid("nil upstash option"), nil)
+		}
+		apply(&o)
+	}
+	p, err := native.New(o.Config)
 	return driver.Configure(p, err, func(ctx context.Context, name string) (enclave.Ref, error) {
-		opts := native.CreateOptions{Name: name, Runtime: c.Runtime, AttachHeaders: c.Headers}
-		if c.AllowedDomains != nil {
-			opts.NetworkPolicy = &native.NetworkPolicy{Mode: "custom", AllowedDomains: c.AllowedDomains}
+		req := o.create
+		req.Name = name
+		if o.snapshot != "" {
+			return p.CreateFromSnapshot(ctx, o.snapshot, req)
 		}
-		if c.Snapshot != "" {
-			return p.CreateFromSnapshot(ctx, c.Snapshot, opts)
-		}
-		return p.CreateWithOptions(ctx, opts)
+		return p.CreateWithOptions(ctx, req)
 	})
 }

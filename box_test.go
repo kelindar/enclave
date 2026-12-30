@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sync"
 	"testing"
+	"time"
 
 	driver "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
@@ -12,17 +14,24 @@ import (
 
 type boxProvider struct {
 	driver.Driver
-	ref     Ref
-	result  Result
-	command driver.Command
-	file    bytes.Buffer
-	deleted Ref
-	err     error
+	ref      Ref
+	result   Result
+	command  driver.Command
+	file     bytes.Buffer
+	deleted  Ref
+	onDelete func(context.Context) error
+	err      error
 }
 
 func (p *boxProvider) Create(context.Context, driver.CreateOptions) (Ref, error) { return p.ref, p.err }
 func (p *boxProvider) Status(context.Context, Ref) (Status, error)               { return Status{}, p.err }
-func (p *boxProvider) Delete(_ context.Context, ref Ref) error                   { p.deleted = ref; return nil }
+func (p *boxProvider) Delete(ctx context.Context, ref Ref) error {
+	p.deleted = ref
+	if p.onDelete != nil {
+		return p.onDelete(ctx)
+	}
+	return nil
+}
 func (p *boxProvider) Exec(_ context.Context, _ Ref, cmd driver.Command) (Result, error) {
 	p.command = cmd
 	return p.result, p.err
@@ -39,7 +48,7 @@ func (p *boxProvider) WriteFile(_ context.Context, _ Ref, _ string, r io.Reader)
 func TestSandbox(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{Provider: "test", ID: "box"}}
-	box, err := New(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil, nil))
 	require.NoError(t, err)
 	require.Equal(t, p.ref, box.Ref())
 	require.NoError(t, box.Write(ctx, "file", []byte("saved")))
@@ -54,9 +63,12 @@ func TestSandbox(t *testing.T) {
 	require.NoError(t, restored.Delete(ctx))
 	require.Equal(t, p.ref, p.deleted)
 	p.err = driver.ErrUnknown
-	partial, err := New(ctx, driver.Configure(p, nil, nil))
+	partial, err := Create(ctx, driver.Configure(p, nil, nil))
 	require.ErrorIs(t, err, driver.ErrUnknown)
 	require.Equal(t, p.ref, partial.Ref())
+	p.deleted = Ref{}
+	require.NoError(t, partial.Close())
+	require.Zero(t, p.deleted)
 	_, err = Open(ctx, driver.Configure(p, nil, nil), p.ref)
 	require.ErrorIs(t, err, driver.ErrUnknown)
 }
@@ -64,7 +76,7 @@ func TestSandbox(t *testing.T) {
 func TestSandboxRun(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{ID: "box"}}
-	box, err := New(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil, nil))
 	require.NoError(t, err)
 	p.result = Result{Stdout: []byte("output"), ExitCode: new(int)}
 	out, err := box.Run(ctx, "echo output")
@@ -101,7 +113,7 @@ func (p streamingProvider) ExecStream(ctx context.Context, ref Ref, cmd driver.C
 func TestSandboxStream(t *testing.T) {
 	ctx := t.Context()
 	p := streamingProvider{&boxProvider{ref: Ref{ID: "box"}, result: Result{ExitCode: new(7)}}}
-	box, err := New(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil, nil))
 	require.NoError(t, err)
 	var stdout, stderr bytes.Buffer
 	result, err := box.Exec(ctx, Command{Argv: []string{"sh", "-c", "exit 7"}, Stdout: &stdout, Stderr: &stderr})
@@ -112,18 +124,89 @@ func TestSandboxStream(t *testing.T) {
 	require.Equal(t, "diagnostic", stderr.String())
 }
 
-func TestCreationName(t *testing.T) {
-	p := driver.Configure(&boxProvider{}, nil, func(_ context.Context, name string) (Ref, error) {
+func TestSandboxOptions(t *testing.T) {
+	ctx := t.Context()
+	p := &boxProvider{ref: Ref{ID: "saved"}}
+	source := driver.Configure(p, nil, func(_ context.Context, name string) (Ref, error) {
 		require.Equal(t, "saved", name)
-		return Ref{ID: name}, nil
+		return p.ref, nil
 	})
-	_, err := New(t.Context(), p, "saved")
-	require.NoError(t, err)
-	for _, names := range [][]string{{""}, {"one", "two"}} {
-		_, err := New(t.Context(), p, names...)
-		var failure *Error
-		require.ErrorAs(t, err, &failure)
-		require.Equal(t, "invalid", failure.Category())
-		require.Equal(t, "not_dispatched", string(failure.Outcome))
+	for _, opts := range [][]Option{{WithName("")}, {WithName("one"), WithName("two")}, {nil}} {
+		_, err := Create(ctx, source, opts...)
+		require.ErrorIs(t, err, driver.ErrInvalid)
 	}
+	_, err := Open(ctx, source, p.ref, WithName("other"))
+	require.ErrorIs(t, err, driver.ErrInvalid)
+
+	box, err := Create(ctx, source, WithName("saved"))
+	require.NoError(t, err)
+	require.NoError(t, box.Close())
+	restored, err := Open(ctx, source, box.Ref())
+	require.NoError(t, err)
+	require.NoError(t, restored.Close())
+	require.Zero(t, p.deleted)
+	require.NoError(t, restored.Delete(ctx))
+	require.Equal(t, p.ref, p.deleted)
+}
+
+func TestClosePolicy(t *testing.T) {
+	ctx := t.Context()
+	p := &boxProvider{ref: Ref{ID: "test"}}
+	source := driver.Configure(p, nil, nil)
+	calls := 0
+	p.onDelete = func(context.Context) error { calls++; return nil }
+	box, err := Create(ctx, source, WithDeleteOnClose(false))
+	require.NoError(t, err)
+	require.NoError(t, box.Close())
+	require.Zero(t, calls)
+
+	box, err = Create(ctx, source, WithDeleteOnClose(true), WithName("test"))
+	require.NoError(t, err)
+	require.NoError(t, box.Close())
+	require.Equal(t, 1, calls)
+
+	box, err = Open(ctx, source, p.ref, WithDeleteOnClose(true))
+	require.NoError(t, err)
+	require.NoError(t, box.Close())
+	require.Equal(t, 2, calls)
+
+	box, err = Create(ctx, source)
+	require.NoError(t, err)
+	require.NoError(t, box.Delete(ctx))
+	require.NoError(t, box.Close())
+	require.Equal(t, 3, calls)
+}
+
+func TestConcurrentClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &boxProvider{ref: Ref{ID: "temp"}}
+	box, err := Create(ctx, driver.Configure(p, nil, nil))
+	require.NoError(t, err)
+	cancel()
+
+	calls := 0
+	p.onDelete = func(cleanup context.Context) error {
+		calls++
+		if cleanup.Err() != nil {
+			t.Error("cleanup was canceled")
+		}
+		deadline, ok := cleanup.Deadline()
+		if !ok || time.Until(deadline) < 29*time.Second || time.Until(deadline) > 30*time.Second {
+			t.Errorf("unexpected cleanup deadline %v", deadline)
+		}
+		return driver.ErrAuth
+	}
+	var closer io.Closer = box
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := closer.Close(); err != driver.ErrAuth {
+				t.Errorf("Close returned %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, 1, calls)
+	require.Equal(t, p.ref, p.deleted)
 }

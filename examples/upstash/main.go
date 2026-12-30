@@ -8,5 +8,5 @@ import (
 
 func main() {
 	env := demo.MustLoadEnv("UPSTASH_BOX_API_KEY")
-	demo.ExitOnError(run.Check(upstash.Config{APIKey: env.Get("UPSTASH_BOX_API_KEY"), BaseURL: env.Get("UPSTASH_BOX_BASE_URL"), Runtime: "node"}.Provider()))
+	demo.ExitOnError(run.Check(upstash.New(env.Get("UPSTASH_BOX_API_KEY"), upstash.WithEndpoint(env.Get("UPSTASH_BOX_BASE_URL")), upstash.WithRuntime("node"))))
 }

@@ -8,5 +8,5 @@ import (
 
 func main() {
 	env := demo.MustLoadEnv("MUNITO_API_KEY")
-	demo.ExitOnError(run.Check(munito.Config{APIKey: env.Get("MUNITO_API_KEY"), Endpoint: env.Get("MUNITO_ENDPOINT")}.Provider()))
+	demo.ExitOnError(run.Check(munito.New(env.Get("MUNITO_API_KEY"), munito.WithEndpoint(env.Get("MUNITO_ENDPOINT")))))
 }

@@ -35,7 +35,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	session, err := agent.New(box, agent.Config{})
+	session, err := agent.Create(box)
 	if err != nil {
 		return err
 	}

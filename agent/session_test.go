@@ -22,19 +22,19 @@ func TestOpen(t *testing.T) {
 	ref := enclave.Ref{Provider: "test", ID: "box"}
 	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil, nil), ref)
 	require.NoError(t, err)
-	s, err := agent.New(box, agent.Config{})
+	s, err := agent.Create(box)
 	require.NoError(t, err)
 	require.Equal(t, ref, s.Ref().Sandbox)
 	require.NoError(t, s.Close())
-	_, err = agent.Open(box, s.Ref(), agent.Config{})
+	_, err = agent.Open(box, s.Ref())
 	require.Equal(t, "invalid", err.(*enclave.Error).Category())
 	saved := agent.Ref{Sandbox: ref, SessionID: "chat"}
-	resumed, err := agent.Open(box, saved, agent.Config{})
+	resumed, err := agent.Open(box, saved)
 	require.NoError(t, err)
 	defer resumed.Close()
-	_, err = resumed.Run(t.Context(), "without history", nil)
+	_, err = resumed.Run(t.Context(), "without history")
 	require.Equal(t, "invalid", err.(*enclave.Error).Category())
 	saved.Sandbox.ID = "other"
-	_, err = agent.Open(box, saved, agent.Config{})
+	_, err = agent.Open(box, saved)
 	require.Equal(t, "invalid", err.(*enclave.Error).Category())
 }

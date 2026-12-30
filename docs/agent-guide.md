@@ -9,11 +9,34 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o enclave-eino ./cmd/enclave-ein
 # For ARM64 sandboxes, use GOARCH=arm64.
 ```
 
-Set `agent.Config.IdleTimeout` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, set `ACP: true` and supply `Worker: args`. Eino settings and model injection apply only to Eino workers.
+Use `agent.WithSettings(agent.Settings{IdleTimeout: time.Minute})` to reuse a healthy worker between turns on the same session. Zero starts a fresh process per turn. A change in credentials or an expired binding can force a restart. Use one active session per workspace with sandbox-wide credentials. Close the session before deleting the workspace. For generic ACP, use `agent.WithACP(args...)`. Eino settings and model injection apply only to Eino workers.
 
 Run `go run ./examples/agent '<sandbox reference JSON>' 'Explain this project'` with an existing Sprite, a preconfigured worker and an exported `SPRITES_TOKEN`. The example writes the session reference to stderr and the result to stdout. It leaves the sandbox intact.
 
-### Prepare a worker snapshot
+## Model and tools
+
+`agent.Create(box)` starts the installed `enclave-eino` executable in `/tmp` on the first turn. With no model options it uses the worker's environment. `agent.WithModel(name)` alone overrides just `ENCLAVE_MODEL_NAME`. To supply credentials from Go, configure an explicit HTTPS model endpoint. The token callback runs when credentials are needed, so it can provide a fresh value on later turns.
+
+```go
+opts := []agent.Option{
+    agent.WithModel(name),
+    agent.WithInstructions("Run the tests before editing."),
+    agent.WithLocalTools("shell"),
+    agent.WithSettings(agent.Settings{
+        ModelURL:    "https://gateway.example/v1",
+        ModelAuth:   agent.Credential{Token: token},
+        MaxSteps:    10,
+        Temperature: new(float32(0)),
+    }),
+}
+session, err := agent.Create(box, opts...)
+```
+
+`token` has signature `func(context.Context) (string, time.Time, error)`. Set `External: true` to inject it through a supported provider. Use `agent.WithMCP(agent.MCPServer{Server: server, Auth: auth})` for MCP credentials. Additional `agent.WithOutbound(credentials...)` bindings use provider injection. Calling `agent.WithOutbound()` explicitly clears the additional bindings. Omit the option to leave them unspecified.
+
+Pass the same options to `agent.Open(box, saved, opts...)` when resuming a conversation. For Eino, send the saved transcript on the first resumed turn using `session.Turn`. Pass a `func(agent.Event) error` directly to `Run` or `Turn` to observe events. Handlers run in order and stop on the first error.
+
+## Prepare a worker snapshot
 
 The caller builds, owns and retires snapshots. Enclave runs an installed executable. Production launches need no Go toolchain, upload or build step inside the sandbox.
 
@@ -30,11 +53,12 @@ The caller builds, owns and retires snapshots. Enclave runs an installed executa
 6. Save a fresh name, provider, region and account before restoring. For Upstash, set immutable gateway headers at creation. Keep header values out of session records. Leave external credentials unset on continuation to preserve the provisioned binding.
 
 ```go
-provider := upstash.Config{
-    APIKey: key, Snapshot: seed, Headers: headers,
-    AllowedDomains: []string{host},
-}.Provider()
-box, err := enclave.New(ctx, provider, name)
+provider := upstash.New(key,
+    upstash.WithSnapshot(seed),
+    upstash.WithHeaders(headers),
+    upstash.WithAllowedDomains(host),
+)
+box, err := enclave.Create(ctx, provider, enclave.WithName(name))
 ```
 
 ## Internal qualification CLI

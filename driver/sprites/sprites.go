@@ -3,15 +3,40 @@ package sprites
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/kelindar/enclave"
 	native "github.com/kelindar/enclave/driver/sprites/internal/sprites"
 	driver "github.com/kelindar/enclave/internal/driver"
 )
 
-// New configures a Sprites account. New and Open in enclave report configuration errors.
-func New(token string) enclave.Provider {
-	p, err := native.New(native.Config{Token: token})
+// Option configures New. HTTP options do not affect WebSocket connections.
+type Option func(*options)
+
+type options struct {
+	native.Config
+}
+
+// WithHTTPClient supplies the HTTP client for API requests.
+func WithHTTPClient(client *http.Client) Option {
+	return func(o *options) { o.HTTPClient = client }
+}
+
+// WithEndpoint overrides the default API endpoint.
+func WithEndpoint(url string) Option {
+	return func(o *options) { o.Endpoint = url }
+}
+
+// New configures a Sprites provider.
+func New(token string, opts ...Option) enclave.Provider {
+	o := options{Config: native.Config{Token: token}}
+	for _, apply := range opts {
+		if apply == nil {
+			return driver.Configure(nil, driver.Invalid("nil sprites option"), nil)
+		}
+		apply(&o)
+	}
+	p, err := native.New(o.Config)
 	return driver.Configure(p, err, nil)
 }
 

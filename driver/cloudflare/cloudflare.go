@@ -9,11 +9,30 @@ import (
 	driver "github.com/kelindar/enclave/internal/driver"
 )
 
-// New authenticates bridge requests with a bearer token.
-func New(endpoint, token string) enclave.Provider {
-	p, err := native.New(native.Config{Endpoint: endpoint, Authenticate: func(r *http.Request) error {
+// Option configures New. HTTP options do not affect WebSocket connections.
+type Option func(*options)
+
+type options struct {
+	native.Config
+}
+
+// WithHTTPClient supplies the HTTP client for API requests.
+func WithHTTPClient(client *http.Client) Option {
+	return func(o *options) { o.HTTPClient = client }
+}
+
+// New configures a Cloudflare bridge provider.
+func New(endpoint, token string, opts ...Option) enclave.Provider {
+	o := options{Config: native.Config{Endpoint: endpoint, Authenticate: func(r *http.Request) error {
 		r.Header.Set("Authorization", "Bearer "+token)
 		return nil
-	}})
+	}}}
+	for _, apply := range opts {
+		if apply == nil {
+			return driver.Configure(nil, driver.Invalid("nil cloudflare option"), nil)
+		}
+		apply(&o)
+	}
+	p, err := native.New(o.Config)
 	return driver.Configure(p, err, nil)
 }
