@@ -85,9 +85,9 @@ errors, use a named return `(err error)` and
 | Provider | Constructor | Example | Documentation |
 |---|---|---|---|
 | [<img src=".github/sprites.svg" width="24" alt=""> Sprites](https://sprites.dev/) | `sprites.New(token)` | [`sprites`](examples/sprites) | [Sprites docs](https://docs.sprites.dev/) |
-| [<img src="https://avatars.githubusercontent.com/u/74989412?s=64" width="24" alt=""> Upstash Box](https://upstash.com/box) | `upstash.New(key)` | [`upstash`](examples/upstash) | [Box docs](https://upstash.com/docs/box) |
-| [<img src="https://avatars.githubusercontent.com/u/325772665?s=64" width="24" alt=""> Munito](https://munito.ai/) | `munito.New(key)` | [`munito`](examples/munito) | [Munito docs](https://docs.munito.ai/) |
-| [<img src="https://avatars.githubusercontent.com/u/314135?s=64" width="24" alt=""> Cloudflare](https://sandbox.cloudflare.com/) | `cloudflare.New(endpoint, token)` | [`cloudflare`](examples/cloudflare) | [Bridge setup](docs/cloudflare-bridge.md) · [SDK docs](https://developers.cloudflare.com/sandbox/) |
+| [<img src=".github/upstash.svg" width="24" alt=""> Upstash Box](https://upstash.com/box) | `upstash.New(key)` | [`upstash`](examples/upstash) | [Box docs](https://upstash.com/docs/box) |
+| [<img src=".github/munito.svg" width="88" alt="Munito">](https://munito.ai/) | `munito.New(key)` | [`munito`](examples/munito) | [Munito docs](https://docs.munito.ai/) |
+| [<img src=".github/cloudflare.png" width="24" alt=""> Cloudflare](https://sandbox.cloudflare.com/) | `cloudflare.New(endpoint, token)` | [`cloudflare`](examples/cloudflare) | [Bridge setup](docs/cloudflare-bridge.md) · [SDK docs](https://developers.cloudflare.com/sandbox/) |
 
 Pass options after the required credentials. For example, start a Munito
 workspace from a template with internet access disabled.
