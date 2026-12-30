@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
-	github.com/kelindar/enclave v0.0.0-20261229201937-df7a77c973bb
+	github.com/kelindar/enclave v0.1.0
 	github.com/stretchr/testify v1.11.1
 	github.com/superfly/sprites-go v0.2.3
 )
@@ -35,5 +35,3 @@ require (
 	google.golang.org/protobuf v1.34.2 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
-
-replace github.com/kelindar/enclave => ../..
