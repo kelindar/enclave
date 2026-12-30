@@ -6,11 +6,12 @@ import (
 	"io"
 	"os"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/kelindar/enclave/internal/cloudflare"
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/qualification/internal/demo"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 )
 
 // The bridge must advertise the operations used in each example.
@@ -100,4 +101,6 @@ func existing() (context.Context, *cloudflare.Client, sandbox.SandboxRef) {
 	return context.Background(), c, sandbox.SandboxRef{Provider: "cloudflare", ID: "example-unique-id"}
 }
 
-func bridge() *cloudflare.Client { return demo.Must(demo.Cloudflare(nil)) }
+func bridge() *cloudflare.Client { return demo.Must(newClient(nil)) }
+
+func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*cloudflare.Client)(nil)) }

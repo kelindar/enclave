@@ -4,9 +4,10 @@ import (
 	"context"
 	"io"
 	"os"
+	"testing"
 
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/qualification/internal/demo"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 	"github.com/kelindar/enclave/internal/upstash"
 )
 
@@ -62,7 +63,7 @@ func Example_upstash_nativeExecutionAndTerminal() {
 }
 
 func upstashExample() (context.Context, *upstash.Client, sandbox.SandboxRef) {
-	client := demo.Must(demo.Upstash(nil))
+	client := demo.Must(newClient(nil))
 	return context.Background(), client, sandbox.SandboxRef{Provider: upstash.Provider, ID: "example-box"}
 }
 
@@ -73,3 +74,5 @@ func Example_upstash_attachedHeaders() {
 	}))
 	defer func() { demo.Check(c.Delete(ctx, ref)) }()
 }
+
+func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*upstash.Client)(nil)) }

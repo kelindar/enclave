@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"testing"
 	"time"
 
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/qualification/internal/demo"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 	"github.com/kelindar/enclave/internal/sprites"
 )
 
@@ -153,10 +154,12 @@ func Example_clientPoliciesAndURL() {
 }
 
 func exampleExisting() (context.Context, *sprites.Client, sandbox.SandboxRef) {
-	client := demo.Must(demo.Sprites(nil))
+	client := demo.Must(newClient(nil))
 	return context.Background(), client, sandbox.SandboxRef{
 		Provider: "sprites",
 		ID:       "sprite-id",
 		Name:     "sprite-name",
 	}
 }
+
+func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*sprites.Client)(nil)) }

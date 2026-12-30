@@ -10,14 +10,14 @@ import (
 	"strings"
 
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/qualification/internal/demo"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 	"github.com/kelindar/enclave/internal/sprites"
 )
 
 func main() {
 	env := demo.MustLoadEnv("SPRITES_TOKEN")
 	token := env.Get("SPRITES_TOKEN")
-	client := demo.ValueOrExit(demo.Sprites(env))
+	client := demo.ValueOrExit(newClient(env))
 	name := demo.ValueOrExit(sprites.NewName("enclave-example"))
 	if err := demo.WithSandbox(client, name, nil, func(ctx context.Context, saved sandbox.SandboxRef, status sandbox.Status) error {
 		return walkthrough(ctx, client, saved, status)
@@ -87,4 +87,8 @@ func walkthrough(ctx context.Context, client *sprites.Client, saved sandbox.Sand
 	}
 	fmt.Println("Verified the original file contents after restore")
 	return nil
+}
+
+func newClient(env demo.Env) (*sprites.Client, error) {
+	return sprites.New(sprites.Config{Token: env.Get("SPRITES_TOKEN")})
 }

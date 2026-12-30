@@ -4,10 +4,11 @@ import (
 	"context"
 	"os"
 	"strings"
+	"testing"
 
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/munito"
-	"github.com/kelindar/enclave/internal/qualification/internal/demo"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 )
 
 // These examples intentionally have no Output blocks. They are compile-checked
@@ -88,6 +89,8 @@ func Example_resources() {
 }
 
 func munitoExample() (context.Context, *munito.Client, sandbox.SandboxRef) {
-	client := demo.Must(demo.Munito(nil))
+	client := demo.Must(newClient(nil))
 	return context.Background(), client, sandbox.SandboxRef{Provider: munito.Provider, ID: "example-sandbox"}
 }
+
+func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*munito.Client)(nil)) }

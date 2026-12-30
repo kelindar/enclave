@@ -20,7 +20,7 @@ import (
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
 	"github.com/kelindar/enclave/internal/munito"
-	"github.com/kelindar/enclave/internal/qualification/internal/demo"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 	"github.com/kelindar/enclave/internal/upstash"
 )
 
@@ -434,7 +434,7 @@ func saveState(file string, state savedState) error {
 func providerClient(name string, env demo.Env) (agent.Provider, agent.Provision, error) {
 	switch name {
 	case "upstash":
-		p, err := demo.Upstash(env)
+		p, err := newUpstash(env)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -445,13 +445,13 @@ func providerClient(name string, env demo.Env) (agent.Provider, agent.Provision,
 			return p.CreateWithOptions(ctx, upstash.CreateOptions{Name: opts.RequestID, Runtime: "node", AttachHeaders: headers})
 		}, nil
 	case "sprites":
-		p, err := demo.Sprites(env)
+		p, err := newSprites(env)
 		return p, nil, err
 	case "cloudflare":
-		p, err := demo.Cloudflare(env)
+		p, err := newCloudflare(env)
 		return p, nil, err
 	case "munito":
-		p, err := demo.Munito(env)
+		p, err := newMunito(env)
 		if err != nil {
 			return nil, nil, err
 		}
