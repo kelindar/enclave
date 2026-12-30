@@ -33,4 +33,4 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/release.sh
+        run: ./.github/release.sh
