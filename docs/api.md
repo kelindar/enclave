@@ -49,15 +49,15 @@ The baseline is commit `9e0a0b1`, before PR #1. The count includes exported pack
 
 | Package | Before PR | Previous revision | Now | Fields before PR | Fields now |
 |---|---:|---:|---:|---:|---:|
-| root | 78 | 63 | 33 | 21 | 23 |
+| root | 78 | 63 | 34 | 21 | 23 |
 | agent | 48 | 29 | 17 | 59 | 42 |
 | cloudflare | 58 | 1 | 1 | 41 | 0 |
 | munito | 71 | 3 | 3 | 131 | 5 |
 | sprites | 107 | 2 | 2 | 112 | 0 |
 | upstash | 101 | 3 | 3 | 128 | 6 |
-| **Total** | **463** | **101** | **59** | **492** | **76** |
+| **Total** | **463** | **101** | **60** | **492** | **76** |
 
-The public name count fell by 87.3% from the base and 41.6% from revision `ee90155`. Exported fields fell from 80 to 76 in this revision.
+The public name count fell by 87.0% from the base and 40.6% from revision `ee90155`. Exported fields fell from 80 to 76 in this revision.
 
 <details>
 <summary>root</summary>
@@ -68,7 +68,7 @@ The public name count fell by 87.3% from the base and 41.6% from revision `ee901
 
 **After**
 
-`Command`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `File`, `File.Read`, `File.Write`, `New`, `Open`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Delete`, `Sandbox.Exec`, `Sandbox.File`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Write`, `Status`
+`Command`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `File`, `File.Read`, `File.Write`, `New`, `Open`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Cleanup`, `Sandbox.Delete`, `Sandbox.Exec`, `Sandbox.File`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Write`, `Status`
 
 </details>
 

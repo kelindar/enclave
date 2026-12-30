@@ -25,11 +25,7 @@ func WithSandbox(p enclave.Provider, name string, run func(context.Context, *enc
 	if err != nil {
 		return err
 	}
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer stop()
-		err = errors.Join(err, box.Delete(cleanup))
-	}()
+	defer box.Cleanup(ctx, &err)
 	if err := json.NewEncoder(os.Stdout).Encode(box.Ref()); err != nil {
 		return err
 	}

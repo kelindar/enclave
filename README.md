@@ -6,14 +6,13 @@ This preview changes the public API. See the [migration guide and API inventory]
 
 ## Run a command
 
-Install with `go get github.com/kelindar/enclave github.com/kelindar/enclave/driver/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
+This example uses `Sandbox.Cleanup`, added after v0.1.0. Install with `go get github.com/kelindar/enclave@main github.com/kelindar/enclave/driver/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
 
 ```go
 package main
 
 import (
     "context"
-    "errors"
     "fmt"
     "log"
     "os"
@@ -36,11 +35,7 @@ func run(ctx context.Context) (err error) {
     if err != nil {
         return err
     }
-    defer func() {
-        cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-        defer cancel()
-        err = errors.Join(err, box.Delete(cleanup))
-    }()
+    defer box.Cleanup(ctx, &err)
 
     out, err := box.Run(ctx, "uname -sr")
     if err != nil {
@@ -50,6 +45,8 @@ func run(ctx context.Context) (err error) {
     return nil
 }
 ```
+
+Use `defer box.Cleanup(ctx, &err)` only for disposable workspaces. It gives deletion 30 seconds even if the command timed out and adds any deletion failure to the named return error. For a persistent workspace, call `box.Delete(ctx)` when you are done with it.
 
 `Run` uses `sh -c` for trusted scripts. It returns stdout and reports nonzero or missing exit status and truncated stdout as errors. Use `box.Exec(ctx, enclave.Command{Argv: args})` for untrusted arguments, environment variables, a working directory or detailed exit status. Set `Command.Stdout` or `Command.Stderr` to stream output. The other stream is discarded unless you also set its writer. With neither set, `Exec` captures both. Inspect `Result.ExitCode` even on success. A nil code means the status is unknown. Captured output is limited to 1 MiB per stream.
 

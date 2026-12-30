@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	driver "github.com/kelindar/enclave/internal/driver"
 )
@@ -16,7 +18,7 @@ type Provider = driver.Source
 type binding = driver.Binding
 
 // Sandbox binds a remote workspace to its provider. Save Ref for recovery.
-// It owns no local resources. Only Delete destroys the remote workspace.
+// It owns no local resources. Delete and Cleanup destroy the remote workspace.
 type Sandbox struct {
 	binding
 	ref Ref
@@ -68,6 +70,17 @@ func (b *Sandbox) Ref() Ref { return b.ref }
 
 // Delete destroys the remote workspace.
 func (b *Sandbox) Delete(ctx context.Context) error { return driver.ProviderOf(b).Delete(ctx, b.ref) }
+
+// Cleanup deletes a disposable workspace with a fresh 30-second timeout,
+// even if ctx was canceled. It joins any deletion failure with the named
+// return error. After New succeeds, use defer box.Cleanup(ctx, &err).
+func (b *Sandbox) Cleanup(ctx context.Context, err *error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if failure := b.Delete(ctx); failure != nil {
+		*err = errors.Join(*err, failure)
+	}
+}
 
 // Exec runs an argument vector directly. Inspect Result for status and truncation.
 func (b *Sandbox) Exec(ctx context.Context, cmd Command) (Result, error) {

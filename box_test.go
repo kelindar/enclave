@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	driver "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
@@ -12,17 +13,24 @@ import (
 
 type boxProvider struct {
 	driver.Driver
-	ref     Ref
-	result  Result
-	command driver.Command
-	file    bytes.Buffer
-	deleted Ref
-	err     error
+	ref      Ref
+	result   Result
+	command  driver.Command
+	file     bytes.Buffer
+	deleted  Ref
+	onDelete func(context.Context) error
+	err      error
 }
 
 func (p *boxProvider) Create(context.Context, driver.CreateOptions) (Ref, error) { return p.ref, p.err }
 func (p *boxProvider) Status(context.Context, Ref) (Status, error)               { return Status{}, p.err }
-func (p *boxProvider) Delete(_ context.Context, ref Ref) error                   { p.deleted = ref; return nil }
+func (p *boxProvider) Delete(ctx context.Context, ref Ref) error {
+	p.deleted = ref
+	if p.onDelete != nil {
+		return p.onDelete(ctx)
+	}
+	return nil
+}
 func (p *boxProvider) Exec(_ context.Context, _ Ref, cmd driver.Command) (Result, error) {
 	p.command = cmd
 	return p.result, p.err
@@ -126,4 +134,29 @@ func TestCreationName(t *testing.T) {
 		require.Equal(t, "invalid", failure.Category())
 		require.Equal(t, "not_dispatched", string(failure.Outcome))
 	}
+}
+
+func TestSandboxCleanup(t *testing.T) {
+	type key struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "trace"))
+	defer cancel()
+	p := &boxProvider{ref: Ref{ID: "temp"}}
+	box, err := New(ctx, driver.Configure(p, nil, nil))
+	require.NoError(t, err)
+	p.onDelete = func(cleanup context.Context) error {
+		require.NoError(t, cleanup.Err())
+		require.Equal(t, "trace", cleanup.Value(key{}))
+		deadline, ok := cleanup.Deadline()
+		require.True(t, ok)
+		require.WithinDuration(t, time.Now().Add(30*time.Second), deadline, time.Second)
+		return driver.ErrAuth
+	}
+	err = func() (err error) {
+		defer box.Cleanup(ctx, &err)
+		cancel()
+		return ctx.Err()
+	}()
+	require.Equal(t, p.ref, p.deleted)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, driver.ErrAuth)
 }
