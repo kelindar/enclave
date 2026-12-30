@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/cloudwego/eino v0.9.20
 	github.com/coder/acp-go-sdk v0.20.0
-	github.com/kelindar/enclave v0.1.0
+	github.com/kelindar/enclave v0.2.0
 	github.com/kelindar/enclave/driver/cloudflare v0.0.0
 	github.com/kelindar/enclave/driver/munito v0.0.0
 	github.com/kelindar/enclave/driver/sprites v0.0.0
