@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="310" height="92" viewBox="0 0 310 92" role="img" aria-label="Enclave">
-  <style>text{fill:#162c49}@media(prefers-color-scheme:dark){text{fill:#eef6ff}}</style>
-  <path fill="#0c9b8c" d="M43 6 78 26v40L43 86 8 66V26Z"/>
-  <path fill="#105a69" d="m8 26 35 20 35-20v40L43 86 8 66Z"/>
-  <path fill="#14324c" d="m43 46 35-20v40L43 86Z"/>
-  <path fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" d="m25 39 11 13-11 6m24 4 12-7"/>
-  <text x="93" y="64" font-family="DejaVu Sans,Arial,sans-serif" font-size="52" font-weight="bold" letter-spacing="-2">Enclave</text>
-</svg>

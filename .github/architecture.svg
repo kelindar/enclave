@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 366" width="1060" height="366" role="img" aria-labelledby="title desc">
+  <title id="title">Enclave architecture</title>
+  <desc id="desc">The Go application uses Enclave's sandbox and optional agent APIs. A driver in the application connects to a provider using HTTPS and WebSockets. Commands, files and the optional ACP worker live in the remote Linux sandbox.</desc>
+  <style>
+    text { font-family: Arial, sans-serif; fill: #173453; text-anchor: middle; font-size: 18px }
+    .zone { font-weight: bold; font-size: 15px; letter-spacing: 2px; fill: #236698 }
+    .heading { font-size: 21px; font-weight: bold }
+    .sub { font-size: 17px; fill: #48627c }
+    .code { font-family: 'DejaVu Sans Mono', monospace; font-size: 17px }
+    .area { fill: #f2f7fd; stroke: #c7dcef }
+    .card { fill: white; stroke: #bad3ec }
+    .wire { stroke: #177ec7; stroke-width: 2.5; fill: none; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+  <rect width="1060" height="366" rx="18" fill="white"/>
+  <rect class="area" x="10" y="10" width="566" height="346" rx="15"/>
+  <text class="zone" x="293" y="43">YOUR GO PROCESS</text>
+  <rect class="card" x="30" y="63" width="274" height="64" rx="10"/>
+  <text class="heading" x="167" y="102">Go application</text>
+  <path class="wire" d="M167 127v35m-6-6 6 6 6-6"/>
+  <rect x="30" y="166" width="274" height="168" rx="10" fill="#087bd1"/>
+  <g style="text-anchor:middle">
+    <text class="heading" x="167" y="204" style="fill:white">Enclave SDK</text>
+    <path d="M50 222h234" stroke="#83c3f2"/>
+    <text class="code" x="167" y="259" style="fill:white">enclave.Sandbox</text>
+    <text class="code" x="167" y="299" style="fill:white">agent.Session</text>
+  </g>
+  <path class="wire" d="M305 250h39m-6-6 6 6-6 6"/>
+  <rect class="card" x="348" y="63" width="208" height="271" rx="10"/>
+  <text class="heading" x="452" y="99">Driver</text>
+  <text class="sub" x="452" y="124">Choose one</text>
+  <path d="M368 143h168" stroke="#c7dcef"/>
+  <text x="452" y="178">Sprites</text>
+  <text x="452" y="220">Upstash Box</text>
+  <text x="452" y="262">Munito</text>
+  <text x="452" y="304">Cloudflare</text>
+  <rect class="area" x="710" y="10" width="340" height="346" rx="15"/>
+  <path class="wire" d="M556 196h172M563 190l-7 6 7 6M721 190l7 6-7 6"/>
+  <text class="sub" x="642" y="179">HTTPS</text>
+  <text class="sub" x="642" y="224">WebSockets</text>
+  <text class="zone" x="880" y="43">REMOTE PROVIDER</text>
+  <rect class="card" x="732" y="63" width="296" height="271" rx="10"/>
+  <text class="heading" x="880" y="102">Linux sandbox</text>
+  <path d="M752 122h256" stroke="#c7dcef"/>
+  <text x="880" y="162">Commands and terminals</text>
+  <text x="880" y="205">Workspace files</text>
+  <rect x="752" y="232" width="256" height="82" rx="8" fill="#e9f5ff" stroke="#71ade0" stroke-dasharray="5 4"/>
+  <text x="880" y="265" font-weight="bold">Optional ACP worker</text>
+  <text class="code" x="880" y="292">enclave-eino</text>
+</svg>
