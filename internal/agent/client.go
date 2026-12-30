@@ -183,8 +183,7 @@ func (c *Client) Run(ctx context.Context, req Request, emit EventHandler) (resul
 	defer func() {
 		if err != nil {
 			detail := EventError{Message: sandbox.ErrUnknown.Error(), Outcome: sandbox.Unknown}
-			var apiErr *sandbox.Error
-			if errors.As(err, &apiErr) {
+			if apiErr, ok := errors.AsType[*sandbox.Error](err); ok {
 				detail.Message, detail.Outcome = apiErr.Error(), apiErr.Outcome
 			}
 			detail.Message = redactString(detail.Message, listener.secrets)
@@ -210,10 +209,9 @@ func (c *Client) Run(ctx context.Context, req Request, emit EventHandler) (resul
 	listener.secrets = credentials.secrets
 	if err != nil {
 		if req.Session != nil {
-			c.discardIdle(*req.Session)
+			c.takeSession(*req.Session, nil)
 		}
-		var apiErr *sandbox.Error
-		if !errors.As(err, &apiErr) && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		if _, ok := errors.AsType[*sandbox.Error](err); !ok && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			err = failure("prepare agent turn", sandbox.ErrState, sandbox.NotDispatched, err)
 		}
 		return result, err
@@ -226,13 +224,12 @@ func (c *Client) validateRequest(req Request) (SessionRef, error) {
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
-	if closed {
+	switch {
+	case closed:
 		return ref, failure("run on closed ACP client", sandbox.ErrState, sandbox.NotDispatched, nil)
-	}
-	if (req.Session != nil || req.Sandbox != nil) && req.Create != (sandbox.CreateOptions{}) {
+	case (req.Session != nil || req.Sandbox != nil) && req.Create != (sandbox.CreateOptions{}):
 		return ref, sandbox.Invalid("combine creation and existing sandbox")
-	}
-	if !einowire.ValidTurnID(req.TurnID) || req.Session != nil && req.Sandbox != nil || len(req.Input) == 0 {
+	case !einowire.ValidTurnID(req.TurnID) || req.Session != nil && req.Sandbox != nil || len(req.Input) == 0:
 		return ref, sandbox.Invalid("validate agent request")
 	}
 	if validate := c.config.Launch.Validate; validate != nil {
@@ -318,9 +315,9 @@ func (c *Client) prepare(ctx context.Context, req Request, ref *SessionRef, acti
 		return credentials, err
 	}
 	if !running && req.Session != nil {
-		c.discardIdle(*req.Session)
+		c.takeSession(*req.Session, nil)
 	}
-	if err := c.updateHeaders(ctx, active, ref.Sandbox, req, existing, &credentials); err != nil {
+	if err := c.updateHeaders(ctx, active, req, existing, &credentials); err != nil {
 		return credentials, err
 	}
 	if c.immutableHeaders() {
@@ -342,17 +339,17 @@ func (c *Client) prepare(ctx context.Context, req Request, ref *SessionRef, acti
 
 // A newly provisioned sandbox already has its headers unless they expired
 // while waiting for readiness. Existing sandboxes need explicit replacement.
-func (c *Client) updateHeaders(ctx context.Context, active *activeRun, ref sandbox.SandboxRef, req Request, existing bool, credentials *resolvedCredentials) error {
+func (c *Client) updateHeaders(ctx context.Context, active *activeRun, req Request, existing bool, credentials *resolvedCredentials) error {
 	minimum := c.config.MinimumTokenValidity
 	if credentials.headers == nil || (!existing && !credentials.expired(minimum)) {
 		return nil
 	}
 	updater, ok := c.provider.(sandbox.HeaderUpdater)
 	if !ok {
-		if !existing {
+		switch {
+		case !existing:
 			return failure("validate provisioning credential expiration", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrAuth)
-		}
-		if _, ok := c.provider.(sandbox.HeaderProvisioner); ok {
+		case c.immutableHeaders():
 			return failure("replace immutable headers", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrUnsupported)
 		}
 		return sandbox.Unsupported("change provisioning headers")
@@ -364,6 +361,7 @@ func (c *Client) updateHeaders(ctx context.Context, active *activeRun, ref sandb
 			return err
 		}
 	}
+	ref := active.ref.Sandbox
 	if err := c.prepareHeaderUpdate(active, ref, headerKey(credentials.headers)); err != nil {
 		return err
 	}
@@ -383,7 +381,7 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 			return out, err
 		}
 		if req.Session != nil {
-			session = c.takeSession(*req.Session, key)
+			session = c.takeSession(*req.Session, &key)
 		}
 	}
 	reused := session != nil
@@ -398,7 +396,7 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 	credentials.bindingExpiry = session.bindingExpiry
 	credentials.limitExpiry(session.bindingExpiry)
 	defer func() {
-		session.router.current.Store(nil)
+		session.current.Store(nil)
 		if err == nil && ctx.Err() == nil && out.StopReason != acp.StopReasonCancelled && c.keepSession(out.Session, session, credentials) {
 			return
 		}
@@ -419,16 +417,16 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 	if err := credentials.checkValidity(c.config.MinimumTokenValidity); err != nil {
 		return out, err
 	}
-	if err := ctx.Err(); err != nil {
+	switch err := ctx.Err(); {
+	case err != nil:
 		return out, failure("start agent turn", sandbox.ErrState, sandbox.NotDispatched, err)
-	}
-	if !session.healthy() {
+	case !session.healthy():
 		return out, failure("start agent turn", sandbox.ErrTemporary, sandbox.NotDispatched, nil)
 	}
 	listener.start(out.Session.SessionID)
-	session.router.current.Store(listener)
+	session.current.Store(listener)
 	response, promptErr := prompt(ctx, session.conn, session.process, acp.PromptRequest{SessionId: acp.SessionId(out.Session.SessionID), Prompt: req.Input, Meta: meta})
-	session.router.current.Store(nil)
+	session.current.Store(nil)
 	if redactString(string(response.StopReason), credentials.secrets) != string(response.StopReason) {
 		out.Output, _ = listener.finish()
 		return out, failure("sanitize agent stop reason", sandbox.ErrState, sandbox.Unknown, nil)
@@ -441,16 +439,14 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 	}
 	var usageErr error
 	out.Usage, usageErr = sanitize(response.Usage, credentials.secrets)
-	if err != nil {
+	switch {
+	case err != nil:
 		return out, failure("deliver agent update", sandbox.ErrState, outcome, err)
-	}
-	if promptErr != nil {
+	case promptErr != nil:
 		return out, protocolError("execute agent prompt", outcome, promptErr)
-	}
-	if response.StopReason == "" {
+	case response.StopReason == "":
 		return out, failure("complete agent prompt", sandbox.ErrUnknown, sandbox.Unknown, nil)
-	}
-	if usageErr != nil {
+	case usageErr != nil:
 		return out, failure("sanitize agent usage", sandbox.ErrState, sandbox.Confirmed, usageErr)
 	}
 	if session.eino {
@@ -465,14 +461,25 @@ func (c *Client) runSession(ctx context.Context, req Request, meta acp.Meta, res
 	return out, nil
 }
 
-func (c *Client) establishSession(ctx context.Context, conn *acp.ClientSideConnection, caps acp.AgentCapabilities, req Request, credentials resolvedCredentials, ref *SessionRef, active *activeRun) error {
+func (c *Client) establishSession(ctx context.Context, session *liveSession, req Request, credentials resolvedCredentials, ref *SessionRef, active *activeRun) error {
 	if err := credentials.checkValidity(c.config.MinimumTokenValidity); err != nil {
 		return err
 	}
+	meta := einowire.TurnMeta(req.TurnID)
 	if req.Session != nil {
-		return c.resume(ctx, conn, caps, *ref, credentials.mcp, einowire.TurnMeta(req.TurnID))
+		request := acp.ResumeSessionRequest{Meta: meta, Cwd: c.config.Cwd, SessionId: acp.SessionId(ref.SessionID), McpServers: credentials.mcp}
+		switch {
+		case session.caps.SessionCapabilities.Resume != nil:
+			_, err := session.conn.ResumeSession(ctx, request)
+			return protocolError("resume agent session", sandbox.NotDispatched, err)
+		case session.caps.LoadSession:
+			_, err := session.conn.LoadSession(ctx, acp.LoadSessionRequest(request))
+			return protocolError("load agent session", sandbox.NotDispatched, err)
+		default:
+			return sandbox.Unsupported("continue agent session")
+		}
 	}
-	created, err := conn.NewSession(ctx, acp.NewSessionRequest{Meta: einowire.TurnMeta(req.TurnID), Cwd: c.config.Cwd, McpServers: credentials.mcp})
+	created, err := session.conn.NewSession(ctx, acp.NewSessionRequest{Meta: meta, Cwd: c.config.Cwd, McpServers: credentials.mcp})
 	if err != nil {
 		return protocolError("create agent session", sandbox.NotDispatched, err)
 	}
@@ -484,10 +491,10 @@ func (c *Client) establishSession(ctx context.Context, conn *acp.ClientSideConne
 }
 
 func (c *Client) provision(ctx context.Context, options sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-	if c.config.Provision != nil {
+	switch {
+	case c.config.Provision != nil:
 		return c.config.Provision(ctx, options, headers)
-	}
-	if len(headers) != 0 {
+	case len(headers) != 0:
 		provisioner, ok := c.provider.(sandbox.HeaderProvisioner)
 		if !ok {
 			return sandbox.SandboxRef{}, sandbox.Unsupported("configure external credentials")
@@ -502,45 +509,25 @@ func (c *Client) recoverSandbox(ctx context.Context, ref sandbox.SandboxRef) (bo
 	defer cancel()
 	status, err := c.provider.Status(readyCtx, ref)
 	for err == nil && status.State == sandbox.Pending {
-		timer := time.NewTimer(time.Second)
 		select {
 		case <-readyCtx.Done():
-			timer.Stop()
 			return false, failure("wait for agent sandbox", sandbox.ErrTemporary, sandbox.NotDispatched, readyCtx.Err())
-		case <-timer.C:
+		case <-time.After(time.Second):
 		}
 		status, err = c.provider.Status(readyCtx, ref)
 	}
 	if err != nil {
 		return false, err
 	}
-	if status.State == sandbox.Paused {
+	switch status.State {
+	case sandbox.Paused:
 		if resumer, ok := c.provider.(sandbox.SandboxResumer); ok {
 			return false, resumer.ResumeSandbox(ctx, ref)
 		}
-	}
-	if status.State == sandbox.Failed {
+	case sandbox.Failed:
 		return false, failure("recover agent sandbox", sandbox.ErrState, sandbox.NotDispatched, nil)
 	}
 	return status.State == sandbox.Running, nil
-}
-
-func (c *Client) resume(ctx context.Context, conn *acp.ClientSideConnection, caps acp.AgentCapabilities, ref SessionRef, mcp []acp.McpServer, meta acp.Meta) error {
-	if caps.SessionCapabilities.Resume != nil {
-		_, err := conn.ResumeSession(ctx, acp.ResumeSessionRequest{Meta: meta, Cwd: c.config.Cwd, SessionId: acp.SessionId(ref.SessionID), McpServers: mcp})
-		if err != nil {
-			return protocolError("resume agent session", sandbox.NotDispatched, err)
-		}
-		return nil
-	}
-	if caps.LoadSession {
-		_, err := conn.LoadSession(ctx, acp.LoadSessionRequest{Meta: meta, Cwd: c.config.Cwd, SessionId: acp.SessionId(ref.SessionID), McpServers: mcp})
-		if err != nil {
-			return protocolError("load agent session", sandbox.NotDispatched, err)
-		}
-		return nil
-	}
-	return sandbox.Unsupported("continue agent session")
 }
 
 func prompt(ctx context.Context, conn *acp.ClientSideConnection, process sandbox.Process, request acp.PromptRequest) (acp.PromptResponse, error) {
@@ -588,19 +575,15 @@ func (c *Client) requestCancel(ctx context.Context, ref SessionRef) (*activeRun,
 		return nil, failure("cancel agent turn", sandbox.ErrState, sandbox.NotDispatched, err)
 	}
 	c.mu.Lock()
-	var active *activeRun
 	for turn := range c.active {
 		if turn.ref.SessionID == ref.SessionID && ref.SessionID != "" && sameSandbox(turn.ref.Sandbox, ref.Sandbox) {
-			active = turn
-			break
+			c.mu.Unlock()
+			turn.cancel()
+			return turn, nil
 		}
 	}
 	c.mu.Unlock()
-	if active == nil {
-		return nil, sandbox.Unsupported("cancel agent turn")
-	}
-	active.cancel()
-	return active, nil
+	return nil, sandbox.Unsupported("cancel agent turn")
 }
 
 // CancelAndWait waits for confirmation from the selected turn. Never call it
@@ -614,10 +597,10 @@ func (c *Client) CancelAndWait(ctx context.Context, ref SessionRef) error {
 	case <-ctx.Done():
 		return failure("confirm agent cancellation", sandbox.ErrUnknown, sandbox.Unknown, ctx.Err())
 	case <-active.done:
-		if active.stopReason == acp.StopReasonCancelled {
+		switch {
+		case active.stopReason == acp.StopReasonCancelled:
 			return nil
-		}
-		if active.err != nil {
+		case active.err != nil:
 			return active.err
 		}
 		return failure("confirm agent cancellation", sandbox.ErrState, sandbox.Confirmed, nil)
@@ -652,8 +635,7 @@ func failure(op string, kind error, outcome sandbox.Outcome, cause error) error 
 }
 
 func launchError(err error) error {
-	var classified *sandbox.Error
-	if errors.As(err, &classified) && classified.Kind != nil {
+	if classified, ok := errors.AsType[*sandbox.Error](err); ok && classified.Kind != nil {
 		return failure("configure agent harness", classified.Kind, sandbox.NotDispatched, err)
 	}
 	for _, kind := range []error{sandbox.ErrUnsupported, sandbox.ErrAuth, sandbox.ErrNotFound, sandbox.ErrState, sandbox.ErrTemporary, sandbox.ErrRateLimit, sandbox.ErrUnknown, sandbox.ErrConflict, sandbox.ErrStale} {
@@ -665,9 +647,11 @@ func launchError(err error) error {
 }
 
 func protocolError(op string, outcome sandbox.Outcome, err error) error {
+	if err == nil {
+		return nil
+	}
 	kind := sandbox.ErrUnknown
-	var remote *acp.RequestError
-	if errors.As(err, &remote) {
+	if remote, ok := errors.AsType[*acp.RequestError](err); ok {
 		switch remote.Code {
 		case -32000:
 			kind = sandbox.ErrAuth

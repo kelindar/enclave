@@ -34,7 +34,7 @@ func TestPeerPermissions(t *testing.T) {
 	}
 }
 
-func TestPeerPermissionRedactionPreservesProtocol(t *testing.T) {
+func TestPermissionRedaction(t *testing.T) {
 	const secret = "dummy-secret"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -78,7 +78,7 @@ func TestPeerSanitizeFailure(t *testing.T) {
 	require.Empty(t, output)
 }
 
-func TestSessionUpdateCannotModifyOutput(t *testing.T) {
+func TestOutputIsolation(t *testing.T) {
 	c := reusableClient(t, newEinoFixtureProvider(true), 0)
 	req := Request{Input: []acp.ContentBlock{acp.TextBlock("current")}}
 	result, err := c.Run(t.Context(), req, func(e Event) error {
@@ -94,7 +94,7 @@ func TestSessionUpdateCannotModifyOutput(t *testing.T) {
 	require.Equal(t, result.Messages[1].Content, result.Output[0].Text.Text)
 }
 
-func TestPermissionEventsCannotModifyProtocolOptions(t *testing.T) {
+func TestPermissionOptionIsolation(t *testing.T) {
 	for _, replacement := range []acp.PermissionOptionId{"unexpected", "allow"} {
 		t.Run(string(replacement), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -173,7 +173,7 @@ func TestPermissionCancellationOrder(t *testing.T) {
 	}
 }
 
-func TestPeerPreservesUnmatchedCredentialPrefix(t *testing.T) {
+func TestUnmatchedTokenPrefix(t *testing.T) {
 	for _, transition := range []string{"thought", "permission"} {
 		t.Run(transition, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -209,7 +209,7 @@ func TestPeerPreservesUnmatchedCredentialPrefix(t *testing.T) {
 	}
 }
 
-func TestPeerRedactsInterleavedTextChunksInOrder(t *testing.T) {
+func TestInterleavedRedaction(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var events []string

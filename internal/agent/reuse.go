@@ -1,232 +1,15 @@
 package agent
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
-	"github.com/kelindar/enclave/internal/einowire"
 )
-
-// A connection can outlive a turn. Each callback captures the current turn so
-// a late permission response cannot change the next turn's state.
-type connectionPeer struct {
-	current atomic.Pointer[peer]
-}
-
-var _ acp.Client = (*connectionPeer)(nil)
-
-func (p *connectionPeer) SessionUpdate(ctx context.Context, update acp.SessionNotification) error {
-	if turn := p.current.Load(); turn != nil {
-		return turn.SessionUpdate(ctx, update)
-	}
-	return nil
-}
-
-func (p *connectionPeer) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	if turn := p.current.Load(); turn != nil {
-		return turn.RequestPermission(ctx, req)
-	}
-	return cancelledPermission(), nil
-}
-
-type liveSession struct {
-	process       sandbox.Process
-	stop          context.CancelFunc
-	conn          *acp.ClientSideConnection
-	router        *connectionPeer
-	caps          acp.AgentCapabilities
-	eino          bool
-	worker        einowire.Capabilities
-	bindingExpiry time.Time
-	key           [32]byte
-	owner         *Client
-	retirement    *processRetirement
-	retireErr     error
-	closeOnce     sync.Once
-	closeErr      error
-	// Idle fields are protected by Client.mu while stored in the cache.
-	idleStop  chan struct{}
-	idleUntil time.Time
-	retiring  bool
-}
-
-func (s *liveSession) validate(req Request, mcp []acp.McpServer, requireWorker bool) error {
-	if err := validateCapabilities(req.Input, mcp, s.caps); err != nil {
-		return err
-	}
-	if !s.eino && !requireWorker && !requiresEino(req) && req.TurnID == "" {
-		return nil
-	}
-	if !s.eino || s.worker.Major != einowire.Major || req.TurnID != "" && !s.worker.TurnID || len(req.Settings.LocalTools) > 0 && !s.worker.ToolEvents {
-		return sandbox.Unsupported("incompatible Eino worker or missing feature")
-	}
-	return nil
-}
-
-func (s *liveSession) healthy() bool {
-	select {
-	case <-s.conn.Done():
-		return false
-	default:
-		return true
-	}
-}
-
-// Track only the binding and identity after local connection cleanup. A record
-// is removed only when the provider confirms the exit or sandbox deletion.
-type processRetirement struct {
-	ref        sandbox.SandboxRef
-	headers    [32]byte
-	required   bool // protected by Client.mu
-	unresolved bool // Wait ended without proof of exit
-}
-
-func (c *Client) confirmRetirement(record *processRetirement) {
-	if record == nil {
-		return
-	}
-	c.mu.Lock()
-	delete(c.processes, record)
-	c.mu.Unlock()
-}
-
-// No further confirmation can arrive for this record. Equivalent failures
-// need only one guard until the sandbox is deleted.
-func (c *Client) unresolvedExit(record *processRetirement) {
-	if record == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for other := range c.processes {
-		if other.unresolved && sameSandbox(other.ref, record.ref) && other.headers == record.headers {
-			other.required = other.required || record.required
-			delete(c.processes, record)
-			return
-		}
-	}
-	record.unresolved = true
-}
-
-func (s *liveSession) close(graceful bool) error {
-	s.closeOnce.Do(func() {
-		defer s.stop()
-		s.retireErr, s.closeErr = finishProcess(s, graceful && s.healthy())
-	})
-	// Ordinary eviction/shutdown is best-effort. Credential replacement checks
-	// the observed retirement separately from the local close result.
-	return s.closeErr
-}
-
-// EOF gives the harness a bounded opportunity to exit. Wait is independent of
-// EOF and transport shutdown so late provider confirmation can clear the record.
-func finishProcess(s *liveSession, graceful bool) (retireErr, closeErr error) {
-	process, owner, retirement := s.process, s.owner, s.retirement
-	exited := make(chan error, 1)
-	go func() {
-		result, err := process.Wait()
-		if err != nil || result.ExitCode == nil {
-			owner.unresolvedExit(retirement)
-			exited <- failure("observe ACP process exit", sandbox.ErrUnknown, sandbox.Unknown, err)
-			return
-		}
-		owner.confirmRetirement(retirement)
-		exited <- nil
-	}()
-	if !graceful {
-		closeErr = process.Close()
-		select {
-		case retireErr = <-exited:
-		default:
-			retireErr = failure("observe ACP process exit after disconnect", sandbox.ErrUnknown, sandbox.Unknown, nil)
-		}
-		return retireErr, closeErr
-	}
-	go func() { _ = process.Stdin().Close() }()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	select {
-	case retireErr = <-exited:
-	case <-timer.C:
-		retireErr = failure("wait for ACP process exit", sandbox.ErrUnknown, sandbox.Unknown, context.DeadlineExceeded)
-	}
-	return retireErr, process.Close()
-}
-
-func (c *Client) openSession(ctx context.Context, req Request, credentials resolvedCredentials, ref *SessionRef, active *activeRun) (_ *liveSession, err error) {
-	cmd, err := c.config.Launch.Start(ctx, c.provider, ref.Sandbox, req.Model, credentials.model)
-	if err != nil {
-		return nil, launchError(err)
-	}
-	if err := sandbox.ValidateCommand(cmd); err != nil {
-		return nil, err
-	}
-	if err := credentials.checkValidity(c.config.MinimumTokenValidity); err != nil {
-		return nil, err
-	}
-	// A process's lifetime is independent of the context of an individual turn.
-	processCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	stopSetup := context.AfterFunc(ctx, stop)
-	defer stopSetup()
-	var record *processRetirement
-	if c.processes != nil {
-		record = &processRetirement{ref: ref.Sandbox, headers: headerKey(credentials.headers)}
-		c.mu.Lock()
-		c.processes[record] = struct{}{}
-		c.mu.Unlock()
-	}
-	process, err := c.provider.OpenProcess(processCtx, ref.Sandbox, cmd)
-	if err != nil {
-		stop()
-		var failure *sandbox.Error
-		if errors.As(err, &failure) && (failure.Outcome == sandbox.NotDispatched || failure.Outcome == sandbox.Rejected) {
-			c.confirmRetirement(record)
-		} else {
-			c.unresolvedExit(record)
-		}
-		return nil, err
-	}
-	closeSetup := context.AfterFunc(ctx, func() { _ = process.Close() })
-	defer closeSetup()
-	go func() { _, _ = io.Copy(io.Discard, process.Stderr()) }()
-	router := &connectionPeer{}
-	conn := acp.NewClientSideConnection(router, process.Stdin(), process.Stdout())
-	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	session := &liveSession{process: process, stop: stop, conn: conn, router: router, owner: c, retirement: record}
-	defer func() {
-		if err != nil {
-			session.close(false)
-		}
-	}()
-	initialized, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: 1})
-	if err != nil {
-		return nil, protocolError("initialize ACP", sandbox.NotDispatched, err)
-	}
-	if initialized.ProtocolVersion != 1 {
-		return nil, sandbox.Unsupported("negotiate ACP version")
-	}
-	session.caps = initialized.AgentCapabilities
-	_ = initialized.Meta.Get(einowire.Key, &session.eino)
-	if err := initialized.Meta.Get(einowire.WorkerKey, &session.worker); err != nil {
-		session.worker = einowire.Capabilities{}
-	}
-	if err := session.validate(req, credentials.mcp, c.config.Launch.Eino); err != nil {
-		return nil, err
-	}
-	if err := c.establishSession(ctx, conn, session.caps, req, credentials, ref, active); err != nil {
-		return nil, err
-	}
-	return session, nil
-}
 
 func (c *Client) immutableHeaders() bool {
 	_, create := c.provider.(sandbox.HeaderProvisioner)
@@ -274,19 +57,16 @@ func (c *Client) detachIdle(ref SessionRef) *liveSession {
 	return session
 }
 
-func (c *Client) takeIdle(ref SessionRef) *liveSession {
+// A nil key discards the idle process unconditionally.
+func (c *Client) takeSession(ref SessionRef, key *[32]byte) *liveSession {
 	ref.Sandbox.Name = ""
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.detachIdle(ref)
-}
-
-func (c *Client) takeSession(ref SessionRef, key [32]byte) *liveSession {
-	session := c.takeIdle(ref)
-	if session == nil {
+	session := c.detachIdle(ref)
+	c.mu.Unlock()
+	switch {
+	case session == nil:
 		return nil
-	}
-	if session.key != key || session.retiring || !time.Now().Before(session.idleUntil) || !session.healthy() {
+	case key == nil || session.key != *key || session.retiring || !time.Now().Before(session.idleUntil) || !session.healthy():
 		session.close(true)
 		return nil
 	}
@@ -342,12 +122,6 @@ func (c *Client) watchIdle(ref SessionRef, session *liveSession, stop <-chan str
 		c.detachIdle(ref)
 	}
 	c.mu.Unlock()
-}
-
-func (c *Client) discardIdle(ref SessionRef) {
-	if session := c.takeIdle(ref); session != nil {
-		session.close(true)
-	}
 }
 
 // The map contains only strings and cannot fail JSON encoding.
@@ -425,21 +199,19 @@ func closeSessions(sessions []*liveSession, graceful bool) error {
 	}
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 8)
-	failures := make(chan error, len(sessions))
 	for _, session := range sessions {
 		limit <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-limit }()
-			if err := session.close(graceful); err != nil {
-				failures <- failure("close ACP process", sandbox.ErrTemporary, sandbox.Unknown, err)
-			}
+			session.close(graceful)
 		})
 	}
 	wg.Wait()
-	close(failures)
 	var err error
-	for failure := range failures {
-		err = errors.Join(err, failure)
+	for _, session := range sessions {
+		if session.closeErr != nil {
+			err = errors.Join(err, failure("close ACP process", sandbox.ErrTemporary, sandbox.Unknown, session.closeErr))
+		}
 	}
 	return err
 }

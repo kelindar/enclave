@@ -57,21 +57,20 @@ func (s *Session) Run(ctx context.Context, req Request, emit EventHandler) (Resu
 		return Result{}, sandbox.Invalid("override session target")
 	}
 	s.mu.Lock()
-	if s.running {
-		s.mu.Unlock()
-		return Result{}, failure("run busy session", sandbox.ErrConflict, sandbox.NotDispatched, nil)
-	}
 	ref := s.ref
 	local := req.History == nil
-	if s.client.config.Launch.Eino && local {
+	switch {
+	case s.running:
+		s.mu.Unlock()
+		return Result{}, failure("run busy session", sandbox.ErrConflict, sandbox.NotDispatched, nil)
+	case !local:
+		s.history = nil
+	case s.client.config.Launch.Eino:
 		if ref.SessionID != "" && s.history == nil {
 			s.mu.Unlock()
 			return Result{}, sandbox.Invalid("restore session history")
 		}
 		req.History = s.history
-	}
-	if !local {
-		s.history = nil
 	}
 	s.running = true
 	s.mu.Unlock()

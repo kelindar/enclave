@@ -32,7 +32,7 @@ func idleSession(t *testing.T, c *Client, ref SessionRef) *liveSession {
 	return session
 }
 
-func TestReuseReconfiguresRotatedCredentials(t *testing.T) {
+func TestReuseCredentialRotation(t *testing.T) {
 	p := &fixtureProvider{serverMCP: make(chan json.RawMessage, 4), requestHook: func(params json.RawMessage, _ sandbox.Command) error {
 		if strings.Contains(string(params), "Bearer revoked") {
 			return errors.New("endpoint rejected")
@@ -80,7 +80,7 @@ func TestReuseReconfiguresRotatedCredentials(t *testing.T) {
 	require.Equal(t, int32(5), p.prompts.Load(), "authentication failure must not replay the prompt")
 }
 
-func TestReuseRetiresIdleProcesses(t *testing.T) {
+func TestIdleRetirement(t *testing.T) {
 	for _, reason := range []string{"disconnect", "timeout"} {
 		t.Run(reason, func(t *testing.T) {
 			p := &fixtureProvider{}
@@ -115,7 +115,7 @@ func TestReuseRetiresIdleProcesses(t *testing.T) {
 	}
 }
 
-func TestReuseDoesNotCacheFailedTurn(t *testing.T) {
+func TestFailedTurnEviction(t *testing.T) {
 	p := &fixtureProvider{disconnect: true}
 	client := reusableClient(t, p, time.Minute)
 	result, err := client.Run(t.Context(), Request{Input: []acp.ContentBlock{acp.TextBlock("prompt")}}, nil)
@@ -124,7 +124,7 @@ func TestReuseDoesNotCacheFailedTurn(t *testing.T) {
 	require.Equal(t, int32(1), p.prompts.Load(), "unknown work must not be replayed")
 }
 
-func TestReuseRetiresCredentialBeforeExpiry(t *testing.T) {
+func TestRetireBeforeExpiry(t *testing.T) {
 	p := &fixtureProvider{}
 	client := reusableClient(t, p, time.Minute)
 	expires := time.Now().Add(300 * time.Millisecond)
@@ -159,7 +159,7 @@ func (p *gatedProcess) Wait() (sandbox.Result, error) {
 	return p.Process.Wait()
 }
 
-func TestReuseWaitsForIdleShutdownBeforeReload(t *testing.T) {
+func TestAwaitIdleShutdown(t *testing.T) {
 	closing, release := make(chan struct{}), make(chan struct{})
 	first := true
 	p := &fixtureProvider{}
@@ -228,7 +228,7 @@ func externalHeaders(value string) []EndpointCredential {
 	})}}
 }
 
-func TestRotationRetiresSharedSandboxProcessesBeforeUpdate(t *testing.T) {
+func TestSharedSandboxRotation(t *testing.T) {
 	p := &headerFixtureProvider{fixtureProvider: &fixtureProvider{}}
 	client := sharedSandboxClient(t, p)
 	first := sharedRequest("first", nil)
@@ -265,7 +265,7 @@ func TestRotationRetiresSharedSandboxProcessesBeforeUpdate(t *testing.T) {
 	require.Nil(t, idleSession(t, client, second.Session))
 }
 
-func TestRotationRejectsOtherActiveSandboxTurn(t *testing.T) {
+func TestActiveRotationConflict(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() {
 		select {
@@ -303,7 +303,7 @@ func TestRotationRejectsOtherActiveSandboxTurn(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
-func TestCloseShutsIndependentProcessesConcurrently(t *testing.T) {
+func TestConcurrentClose(t *testing.T) {
 	closing, release := make(chan struct{}, 2), make(chan struct{})
 	p := &fixtureProvider{}
 	p.wrap = func(process sandbox.Process) sandbox.Process {
@@ -349,7 +349,7 @@ func (p *retirementProbeProcess) Wait() (sandbox.Result, error) {
 	return p.wait()
 }
 
-func TestRotationRequiresConfirmedProcessExit(t *testing.T) {
+func TestRotationExitConfirmation(t *testing.T) {
 	for _, tc := range []struct {
 		name                                string
 		result                              sandbox.Result
@@ -409,7 +409,7 @@ func TestRotationRequiresConfirmedProcessExit(t *testing.T) {
 				require.NoError(t, cached.process.Close())
 				require.Eventually(t, func() bool { return idleSession(t, client, first.Session) == nil }, time.Second, 5*time.Millisecond)
 			} else if tc.evict {
-				client.discardIdle(first.Session)
+				client.takeSession(first.Session, nil)
 				require.Nil(t, idleSession(t, client, first.Session))
 			}
 			p.beforeUpdate = func() { require.True(t, observed.Load(), "header update preceded provider exit observation") }

@@ -87,10 +87,8 @@ func sanitize[T any](value T, secrets []string) (T, error) {
 			return projected, err
 		}
 	}
-	if err := json.Unmarshal(data, &projected); err != nil {
-		return projected, err
-	}
-	return projected, nil
+	err = json.Unmarshal(data, &projected)
+	return projected, err
 }
 
 func redactString(value string, secrets []string) string {
@@ -121,11 +119,11 @@ func redactValues(value any, secrets []string) any {
 }
 
 func updateText(update *acp.SessionNotification) *acp.ContentBlockText {
-	if chunk := update.Update.AgentMessageChunk; chunk != nil {
-		return chunk.Content.Text
-	}
-	if chunk := update.Update.AgentThoughtChunk; chunk != nil {
-		return chunk.Content.Text
+	switch u := update.Update; {
+	case u.AgentMessageChunk != nil:
+		return u.AgentMessageChunk.Content.Text
+	case u.AgentThoughtChunk != nil:
+		return u.AgentThoughtChunk.Content.Text
 	}
 	return nil
 }
@@ -308,7 +306,7 @@ func (p *peer) beginPermission(req acp.RequestPermissionRequest) (acp.RequestPer
 			return acp.RequestPermissionRequest{}, cancelledPermission(), false
 		}
 	}
-	if err := p.flushPending(); err != nil {
+	if p.flushPending() != nil {
 		return acp.RequestPermissionRequest{}, denied, false
 	}
 	observer := visible
@@ -319,10 +317,8 @@ func (p *peer) beginPermission(req acp.RequestPermissionRequest) (acp.RequestPer
 			return acp.RequestPermissionRequest{}, denied, false
 		}
 	}
-	if err := p.event(Event{Type: PermissionRequested, Permission: &observer}); err != nil {
-		return acp.RequestPermissionRequest{}, denied, false
-	}
-	return visible, denied, true
+	err = p.event(Event{Type: PermissionRequested, Permission: &observer})
+	return visible, denied, err == nil
 }
 
 func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
@@ -345,7 +341,7 @@ func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionR
 		p.fail(failure("sanitize permission decision", sandbox.ErrState, sandbox.Unknown, err))
 		return denied, nil
 	}
-	if err := p.event(Event{Type: PermissionResolved, Decision: &visibleResponse}); err != nil {
+	if p.event(Event{Type: PermissionResolved, Decision: &visibleResponse}) != nil {
 		return denied, nil
 	}
 	return response, nil
@@ -361,10 +357,10 @@ func (p *peer) decidePermission(ctx context.Context, visible acp.RequestPermissi
 	defer stopTurn()
 
 	decision, err := p.permission(decisionCtx, visible)
-	if err != nil || decisionCtx.Err() != nil || decision.Outcome.Validate() != nil {
+	switch {
+	case err != nil || decisionCtx.Err() != nil || decision.Outcome.Validate() != nil:
 		return denied
-	}
-	if decision.Outcome.Cancelled != nil {
+	case decision.Outcome.Cancelled != nil:
 		return decision
 	}
 	if selected := decision.Outcome.Selected; selected != nil {
@@ -375,34 +371,4 @@ func (p *peer) decidePermission(ctx context.Context, visible acp.RequestPermissi
 		}
 	}
 	return denied
-}
-
-// Local terminal and filesystem callbacks are deliberately not advertised: the
-// harness manages its own remote workspace, never the SDK host filesystem.
-func (*connectionPeer) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
-	return nil
-}
-func (*connectionPeer) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound("elicitation/create")
-}
-func (*connectionPeer) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound("fs/read_text_file")
-}
-func (*connectionPeer) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound("fs/write_text_file")
-}
-func (*connectionPeer) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound("terminal/create")
-}
-func (*connectionPeer) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, acp.NewMethodNotFound("terminal/kill")
-}
-func (*connectionPeer) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound("terminal/output")
-}
-func (*connectionPeer) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound("terminal/release")
-}
-func (*connectionPeer) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound("terminal/wait_for_exit")
 }

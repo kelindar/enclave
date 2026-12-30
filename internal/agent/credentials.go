@@ -46,7 +46,7 @@ type ModelConfig struct {
 }
 
 func (m ModelConfig) configured() bool {
-	return m.Name != "" || m.BaseURL != "" || m.Auth.Source != nil || m.Auth.Delivery != "" || m.Auth.Header != "" || m.Auth.URL != ""
+	return m != (ModelConfig{})
 }
 
 type MCPServer struct {
@@ -90,36 +90,33 @@ func validateCredentials(req Request) error {
 }
 
 func mcpEndpoint(server acp.McpServer) string {
-	if server.Http != nil {
+	switch {
+	case server.Http != nil:
 		return server.Http.Url
-	}
-	if server.Sse != nil {
+	case server.Sse != nil:
 		return server.Sse.Url
 	}
 	return ""
 }
 
 func validateCredential(auth EndpointCredential, endpoint string) error {
-	if strings.EqualFold(auth.Header, einowire.TurnHeader) {
+	switch {
+	case strings.EqualFold(auth.Header, einowire.TurnHeader):
 		return sandbox.Invalid("reserved turn header")
-	}
-	if auth.URL != "" && auth.URL != endpoint {
+	case auth.URL != "" && auth.URL != endpoint:
 		return sandbox.Invalid("validate credential endpoint")
-	}
-	if auth.Source == nil {
-		if auth.Delivery != "" || auth.Header != "" || auth.URL != "" {
-			return sandbox.Invalid("configure endpoint credential source")
-		}
+	case auth == (EndpointCredential{}):
 		return nil
-	}
-	if auth.Delivery != Internal && auth.Delivery != External {
+	case auth.Source == nil:
+		return sandbox.Invalid("configure endpoint credential source")
+	case auth.Delivery != Internal && auth.Delivery != External:
 		return sandbox.Invalid("select credential delivery")
 	}
-	parsed, err := credentialEndpoint(endpoint)
-	if err != nil {
-		return err
-	}
-	if auth.Delivery == External && parsed.Port() != "" && parsed.Port() != "443" {
+	parsed, err := url.Parse(endpoint)
+	switch {
+	case err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "":
+		return sandbox.Invalid("validate credential endpoint")
+	case auth.Delivery == External && parsed.Port() != "" && parsed.Port() != "443":
 		return sandbox.Unsupported("configure external HTTPS port")
 	}
 	for _, char := range auth.Header {
@@ -153,19 +150,17 @@ func (out *resolvedCredentials) resolveFor(ctx context.Context, req Request, min
 		if err != nil {
 			return err
 		}
-		if delivery != Internal {
+		switch {
+		case delivery != Internal:
 			continue
-		}
-		if name != "" {
-			if server.Http != nil {
-				copy := *server.Http
-				copy.Headers = withHeader(copy.Headers, name, value)
-				server.Http = &copy
-			} else {
-				copy := *server.Sse
-				copy.Headers = withHeader(copy.Headers, name, value)
-				server.Sse = &copy
-			}
+		case name != "" && server.Http != nil:
+			copy := *server.Http
+			copy.Headers = withHeader(copy.Headers, name, value)
+			server.Http = &copy
+		case name != "":
+			copy := *server.Sse
+			copy.Headers = withHeader(copy.Headers, name, value)
+			server.Sse = &copy
 		}
 		out.mcp = append(out.mcp, server)
 	}
@@ -191,10 +186,10 @@ func (out resolvedCredentials) expired(minimum time.Duration) bool {
 }
 
 func (out resolvedCredentials) checkValidity(minimum time.Duration) error {
-	if !out.bindingExpiry.IsZero() && !out.bindingExpiry.After(time.Now().Add(minimum)) {
+	switch {
+	case !out.bindingExpiry.IsZero() && !out.bindingExpiry.After(time.Now().Add(minimum)):
 		return failure("expired external binding", ErrRecreationRequired, sandbox.NotDispatched, sandbox.ErrAuth)
-	}
-	if out.expired(minimum) {
+	case out.expired(minimum):
 		return failure("validate endpoint credential expiration", sandbox.ErrAuth, sandbox.NotDispatched, nil)
 	}
 	return nil
@@ -235,14 +230,6 @@ func validateMCP(server acp.McpServer) error {
 		return sandbox.Invalid("validate MCP server")
 	}
 	return nil
-}
-
-func credentialEndpoint(endpointURL string) (*url.URL, error) {
-	endpoint, err := url.Parse(endpointURL)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
-		return nil, sandbox.Invalid("validate credential endpoint")
-	}
-	return endpoint, nil
 }
 
 func (out *resolvedCredentials) resolve(ctx context.Context, auth EndpointCredential, endpointURL string, minimum time.Duration) (Token, string, string, error) {

@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
+	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
 )
@@ -47,11 +50,13 @@ func TestSessionHistory(t *testing.T) {
 	client.config.Launch.Eino = true
 	s := client.NewSession(fixtureRef)
 	for _, history := range []string{"original", "edited"} {
-		req := Text("continue")
-		req.History = []*schema.Message{{Role: schema.User, Content: history}}
-		_, err := s.Run(t.Context(), req, nil)
-		require.NoError(t, err)
-		require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
+		t.Run(history, func(t *testing.T) {
+			req := Text("continue")
+			req.History = []*schema.Message{{Role: schema.User, Content: history}}
+			_, err := s.Run(t.Context(), req, nil)
+			require.NoError(t, err)
+			require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
+		})
 	}
 	_, err := s.Run(t.Context(), Text("missing history"), nil)
 	require.ErrorIs(t, err, sandbox.ErrInvalid)
@@ -84,4 +89,153 @@ func TestTextHistory(t *testing.T) {
 	_, err = s.Run(t.Context(), Text("second"), nil)
 	require.NoError(t, err)
 	require.Equal(t, first.Messages, einoPrompt(t, <-p.prompt).History)
+}
+
+func TestEditedContinuation(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	c := reusableClient(t, p, time.Minute)
+	req := Request{Input: []acp.ContentBlock{acp.TextBlock("current")}}
+	initial, err := c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	<-p.prompt
+	req.Session = &initial.Session
+	url := "https://example.org/image"
+	for _, id := range []string{"warm", "cold", "recreated"} {
+		switch id {
+		case "cold":
+			require.NoError(t, c.Close())
+			c = reusableClient(t, p, time.Minute)
+		case "recreated":
+			require.NoError(t, c.DeleteSandbox(t.Context(), initial.Session.Sandbox))
+			p = newEinoFixtureProvider(true)
+			c = sharedSandboxClient(t, p)
+			c.config.Provision = func(context.Context, sandbox.CreateOptions, map[string]map[string]string) (sandbox.SandboxRef, error) {
+				return sandbox.SandboxRef{Provider: "fixture", ID: "replacement"}, nil
+			}
+			req.Model.Name = "fresh"
+			req.Session = nil
+		}
+		req.TurnID = id
+		req.History = []*schema.Message{
+			{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeText, Text: id}, {Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &url}}}}},
+			schema.AssistantMessage("", []schema.ToolCall{{ID: "call-" + id, Type: "function", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}}),
+			{Role: schema.Tool, ToolCallID: "call-" + id, Content: "edited-" + id}, schema.AssistantMessage("approved-"+id, nil)}
+		var ids []string
+		got, err := c.Run(t.Context(), req, func(e Event) error { ids = append(ids, e.TurnID); return nil })
+		require.NoError(t, err)
+		require.Equal(t, id, got.TurnID)
+		require.Equal(t, []string{id, id, id}, ids)
+		require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
+		if id == "recreated" {
+			require.Equal(t, "replacement", got.Session.Sandbox.ID)
+			require.Equal(t, "fresh", got.Session.SessionID)
+		} else {
+			require.Equal(t, initial.Session, got.Session)
+		}
+		if id == "cold" {
+			require.Equal(t, int32(1), p.resumed.Load())
+		} else {
+			require.Equal(t, int32(1), p.opened.Load())
+			require.Zero(t, p.resumed.Load())
+		}
+	}
+}
+
+func TestReadyEventIsolation(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	c := reusableClient(t, p, time.Minute)
+	req := Request{Input: []acp.ContentBlock{acp.TextBlock("current")}}
+	for range 2 {
+		var updates int
+		result, err := c.Run(t.Context(), req, func(e Event) error {
+			if e.Type == SessionReady {
+				e.Session.SessionID = "changed"
+			}
+			if e.Type == SessionUpdate {
+				updates++
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		var sent acp.PromptRequest
+		require.NoError(t, json.Unmarshal(<-p.prompt, &sent))
+		require.Equal(t, acp.SessionId("native"), sent.SessionId)
+		require.Equal(t, "native", result.Session.SessionID)
+		require.Equal(t, 1, updates)
+		req.Session = &result.Session
+	}
+	require.Equal(t, int32(1), p.opened.Load())
+}
+
+func TestConcurrentSessions(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	p.blockSession = "a"
+	p.dispatched = make(chan struct{})
+	c := sharedSandboxClient(t, p)
+	ready, release := make(chan struct{}, 1), make(chan struct{})
+	type outcome struct {
+		r   Result
+		err error
+	}
+	results := make(chan outcome, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run := func(id string) Request {
+		req := sharedRequest(id, nil)
+		req.TurnID = id
+		req.Session = &SessionRef{Sandbox: fixtureRef, SessionID: id}
+		go func() {
+			r, err := c.Run(ctx, req, func(e Event) error {
+				if e.TurnID != id {
+					return sandbox.ErrState
+				}
+				if e.Type == SessionReady && id == "b" {
+					ready <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				return nil
+			})
+			results <- outcome{r, err}
+		}()
+		return req
+	}
+	first := run("a")
+	run("b")
+	for _, ch := range []<-chan struct{}{p.dispatched, ready} {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	first.TurnID = "duplicate"
+	r, err := c.Run(ctx, first, nil)
+	require.ErrorIs(t, err, sandbox.ErrConflict)
+	require.Equal(t, "duplicate", r.TurnID)
+	require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+	require.NoError(t, c.Cancel(ctx, *first.Session))
+	close(release)
+	for range 2 {
+		got := <-results
+		if got.r.TurnID == "a" {
+			require.NoError(t, got.err)
+			require.Equal(t, acp.StopReasonCancelled, got.r.StopReason)
+			require.Error(t, ValidateHistory(got.r.Messages))
+		} else {
+			require.NoError(t, got.err)
+			require.True(t, got.r.Complete())
+		}
+	}
+	require.Equal(t, int32(2), p.prompts.Load())
+	<-p.prompt
+	<-p.prompt
+	p.blockSession = ""
+	first.TurnID = "after"
+	first.History = []*schema.Message{schema.UserMessage("approved")}
+	_, err = c.Run(ctx, first, nil)
+	require.NoError(t, err)
+	require.Equal(t, first.History, einoPrompt(t, <-p.prompt).History)
 }

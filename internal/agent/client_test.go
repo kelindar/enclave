@@ -322,109 +322,6 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-type tokenSource func(context.Context) (Token, error)
-
-func (f tokenSource) Token(ctx context.Context) (Token, error) { return f(ctx) }
-
-func TestCredentialExpiresBeforeDispatch(t *testing.T) {
-	p := &fixtureProvider{}
-	expires := time.Now().Add(time.Second)
-	req := Request{Input: []acp.ContentBlock{acp.TextBlock("prompt")}, MCPServers: []MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "caller", Type: "http", Url: "https://caller.example/mcp"}}, Auth: EndpointCredential{Delivery: Internal, Source: tokenSource(func(context.Context) (Token, error) {
-		return Token{Value: "dummy-token", ExpiresAt: expires}, nil
-	})}}}}
-	result, err := reusableClient(t, p, 0).Run(t.Context(), req, func(event Event) error {
-		if event.Type == SessionReady {
-			time.Sleep(time.Until(expires) + time.Millisecond)
-		}
-		return nil
-	})
-	require.ErrorIs(t, err, sandbox.ErrAuth)
-	require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
-	require.Equal(t, "native", result.Session.SessionID)
-	require.Zero(t, p.prompts.Load())
-}
-
-type headerFixtureProvider struct {
-	*fixtureProvider
-	headers      map[string]map[string]string
-	updates      int
-	ready        atomic.Bool
-	beforeUpdate func()
-}
-
-func (p *headerFixtureProvider) Status(ctx context.Context, ref sandbox.SandboxRef) (sandbox.Status, error) {
-	status, err := p.fixtureProvider.Status(ctx, ref)
-	p.ready.Store(err == nil)
-	return status, err
-}
-
-func (p *headerFixtureProvider) CreateWithHeaders(ctx context.Context, options sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-	p.headers = headers
-	return p.Create(ctx, options)
-}
-
-func (p *headerFixtureProvider) UpdateHeaders(_ context.Context, _ sandbox.SandboxRef, headers map[string]map[string]string) error {
-	if p.beforeUpdate != nil {
-		p.beforeUpdate()
-	}
-	p.headers = headers
-	p.updates++
-	return nil
-}
-
-func TestExternalCredentialReplacement(t *testing.T) {
-	p := &headerFixtureProvider{fixtureProvider: &fixtureProvider{}}
-	client := reusableClient(t, p, 0)
-	value := "first"
-	req := Request{Input: []acp.ContentBlock{acp.TextBlock("prompt")}, Outbound: []EndpointCredential{{URL: "https://caller.example/callback", Delivery: External, Source: tokenSource(func(context.Context) (Token, error) {
-		return Token{Value: value, ExpiresAt: time.Now().Add(time.Hour)}, nil
-	})}}, MCPServers: []MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "caller", Type: "http", Url: "https://caller.example/mcp"}}, Auth: EndpointCredential{Delivery: Internal, Source: tokenSource(func(context.Context) (Token, error) {
-		require.True(t, p.ready.Load(), "harness credentials must be resolved after readiness")
-		return Token{Value: "internal", ExpiresAt: time.Now().Add(time.Hour)}, nil
-	})}}}}
-	result, err := client.Run(t.Context(), req, nil)
-	require.NoError(t, err)
-	require.Equal(t, "Bearer first", p.headers["caller.example"]["Authorization"])
-	req.Session = &result.Session
-	value = "second"
-	_, err = client.Run(t.Context(), req, nil)
-	require.NoError(t, err)
-	require.Equal(t, "Bearer second", p.headers["caller.example"]["Authorization"])
-	req.Outbound = nil
-	_, err = client.Run(t.Context(), req, nil)
-	require.NoError(t, err)
-	require.Equal(t, 1, p.updates)
-	require.NotEmpty(t, p.headers)
-	req.Outbound = []EndpointCredential{}
-	_, err = client.Run(t.Context(), req, nil)
-	require.NoError(t, err)
-	require.Equal(t, 2, p.updates)
-	require.NotNil(t, p.headers)
-	require.Empty(t, p.headers)
-
-	immutable := reusableClient(t, &fixtureProvider{}, 0)
-	_, err = immutable.Run(t.Context(), req, nil)
-	require.ErrorIs(t, err, sandbox.ErrUnsupported)
-}
-
-func TestValidateCredentialConfiguration(t *testing.T) {
-	for _, auth := range []EndpointCredential{
-		{Delivery: Internal},
-		{Delivery: External},
-		{URL: "https://other.example", Delivery: Internal, Source: tokenSource(func(context.Context) (Token, error) {
-			t.Fatal("mismatched endpoint must not be resolved")
-			return Token{}, nil
-		})},
-	} {
-		p := &fixtureProvider{}
-		req := Request{Input: []acp.ContentBlock{acp.TextBlock("prompt")}, MCPServers: []MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "caller", Type: "http", Url: "https://caller.example/mcp"}}, Auth: auth}}}
-		_, err := reusableClient(t, p, 0).Run(t.Context(), req, nil)
-		require.ErrorIs(t, err, sandbox.ErrInvalid)
-		require.Zero(t, p.created.Load())
-		require.Zero(t, p.prompts.Load())
-	}
-}
-
 func TestNewRequiresLaunch(t *testing.T) {
 	_, err := New(&fixtureProvider{}, Config{Cwd: "/workspace"})
 	require.ErrorIs(t, err, sandbox.ErrInvalid)
@@ -451,7 +348,7 @@ func TestLaunchErrorClassification(t *testing.T) {
 	}
 }
 
-func TestCancelDuringSandboxRecovery(t *testing.T) {
+func TestCancelRecovery(t *testing.T) {
 	entered := make(chan struct{})
 	p := &fixtureProvider{status: func(ctx context.Context) (sandbox.Status, error) {
 		close(entered)
@@ -477,58 +374,164 @@ func TestCancelDuringSandboxRecovery(t *testing.T) {
 	require.Zero(t, p.prompts.Load())
 }
 
-func TestProvisionedCredentialRefreshAfterReadiness(t *testing.T) {
-	var readyAt time.Time
-	p := &headerFixtureProvider{fixtureProvider: &fixtureProvider{status: func(ctx context.Context) (sandbox.Status, error) {
-		timer := time.NewTimer(time.Until(readyAt))
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return sandbox.Status{}, ctx.Err()
-		case <-timer.C:
-			return sandbox.Status{State: sandbox.Running}, nil
-		}
-	}}}
-	client := reusableClient(t, p, 0)
-	source := tokenSource(func(context.Context) (Token, error) {
-		if !p.ready.Load() {
-			expires := time.Now().Add(100 * time.Millisecond)
-			readyAt = expires.Add(time.Millisecond)
-			return Token{Value: "provisioning-token", ExpiresAt: expires}, nil
-		}
-		return Token{Value: "replacement-token", ExpiresAt: time.Now().Add(time.Hour)}, nil
-	})
-	_, err := client.Run(t.Context(), Request{Input: []acp.ContentBlock{acp.TextBlock("prompt")}, Outbound: []EndpointCredential{{URL: "https://caller.example", Delivery: External, Source: source}}}, nil)
-	require.NoError(t, err)
-	require.Equal(t, 1, p.updates)
-	require.Equal(t, "Bearer replacement-token", p.headers["caller.example"]["Authorization"])
+func TestPreflightBeforeProvision(t *testing.T) {
+	p := &fixtureProvider{status: func(context.Context) (sandbox.Status, error) {
+		t.Fatal("unexpected status lookup")
+		return sandbox.Status{}, nil
+	}}
+	c := reusableClient(t, p, 0)
+	opts := sandbox.CreateOptions{RequestID: "new"}
+	ref := SessionRef{Sandbox: fixtureRef, SessionID: "native"}
+	for _, req := range []Request{
+		{Session: &ref, Sandbox: &fixtureRef}, {Create: opts, Session: &ref}, {Create: opts, Sandbox: &fixtureRef},
+		{Model: ModelConfig{Name: "missing URL"}}, {Model: ModelConfig{BaseURL: "https://model.example"}},
+		{Model: ModelConfig{Name: "m", BaseURL: "invalid"}},
+		{Model: ModelConfig{Name: " ", BaseURL: "https://model.example", Auth: EndpointCredential{Delivery: External, Source: tokenSource(func(context.Context) (Token, error) { t.Fatal("resolved token"); return Token{}, nil })}}},
+	} {
+		req.Input = []acp.ContentBlock{acp.TextBlock("test")}
+		_, err := c.Run(t.Context(), req, nil)
+		require.ErrorIs(t, err, sandbox.ErrInvalid)
+		var apiErr *sandbox.Error
+		require.ErrorAs(t, err, &apiErr)
+		require.Equal(t, sandbox.NotDispatched, apiErr.Outcome)
+	}
+	require.Zero(t, p.created.Load())
+	require.Zero(t, p.opened.Load())
 }
 
-func TestExternalCredentialRequiresSourceOnExistingSandbox(t *testing.T) {
-	ref := SessionRef{Sandbox: fixtureRef, SessionID: "native"}
-	const endpoint = "https://caller.example"
-	for _, request := range []Request{
-		{Model: ModelConfig{Name: "model", BaseURL: endpoint, Auth: EndpointCredential{Delivery: External}}},
-		{MCPServers: []MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "caller", Type: "http", Url: endpoint}}, Auth: EndpointCredential{Delivery: External}}}},
-		{Outbound: []EndpointCredential{{URL: endpoint, Delivery: External}}},
-	} {
-		for _, resumed := range []bool{false, true} {
-			p := &fixtureProvider{}
-			client, err := New(p, Config{Cwd: "/workspace", Launch: Launch{Start: func(context.Context, sandbox.Provider, sandbox.SandboxRef, ModelConfig, Token) (sandbox.Command, error) {
-				return sandbox.Command{Argv: []string{"fixture"}}, nil
-			}}})
-			require.NoError(t, err)
-			req := request
-			req.Input = []acp.ContentBlock{acp.TextBlock("prompt")}
-			if resumed {
-				req.Session = &ref
+func TestCallbackCancellation(t *testing.T) {
+	for _, when := range []EventType{SessionReady, SessionUpdate} {
+		t.Run(string(when), func(t *testing.T) {
+			p := &fixtureProvider{block: true}
+			c := reusableClient(t, p, 0)
+			ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stop()
+			var ref SessionRef
+			result, err := c.Run(ctx, Request{Input: []acp.ContentBlock{acp.TextBlock("test")}}, func(event Event) error {
+				if event.Type == SessionReady {
+					ref = *event.Session
+					event.Session.SessionID = "changed"
+					if e := c.DeleteSandbox(ctx, ref.Sandbox); !isConflict(e) {
+						return sandbox.ErrState
+					}
+					expired, cancel := context.WithCancel(ctx)
+					cancel()
+					if c.Cancel(expired, ref) == nil {
+						return sandbox.ErrState
+					}
+				}
+				if event.Type == when {
+					return c.Cancel(ctx, ref)
+				}
+				return nil
+			})
+			require.NoError(t, ctx.Err())
+			require.Zero(t, p.deleted.Load())
+			if when == SessionReady {
+				require.ErrorIs(t, err, context.Canceled)
+				require.Zero(t, p.prompts.Load())
 			} else {
-				req.Sandbox = &ref.Sandbox
+				require.NoError(t, err)
+				require.Equal(t, acp.StopReasonCancelled, result.StopReason)
 			}
-			_, err = client.Run(t.Context(), req, nil)
-			require.ErrorIs(t, err, sandbox.ErrInvalid)
-			require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
-			require.Zero(t, p.prompts.Load())
+		})
+	}
+}
+
+func isConflict(err error) bool {
+	e, ok := err.(*sandbox.Error)
+	return ok && e.Kind == sandbox.ErrConflict && e.Outcome == sandbox.NotDispatched
+}
+
+type deletingProvider struct {
+	*headerFixtureProvider
+	entered, release chan struct{}
+}
+
+func (p *deletingProvider) Delete(ctx context.Context, ref sandbox.SandboxRef) error {
+	if p.deleted.Add(1) == 1 {
+		close(p.entered)
+		select {
+		case <-p.release:
+			return sandbox.ErrTemporary
+		case <-ctx.Done():
+			return ctx.Err()
 		}
+	}
+	return nil
+}
+
+func TestDeleteAdmission(t *testing.T) {
+	p := &deletingProvider{&headerFixtureProvider{fixtureProvider: &fixtureProvider{}}, make(chan struct{}), make(chan struct{})}
+	c := reusableClient(t, p, 0)
+	record := &processRetirement{ref: fixtureRef, required: true, unresolved: true}
+	c.processes[record] = struct{}{}
+	done := make(chan error, 1)
+	go func() { done <- c.DeleteSandbox(t.Context(), fixtureRef) }()
+	select {
+	case <-p.entered:
+	case <-time.After(time.Second):
+		t.Fatal("delete not started")
+	}
+	alias := fixtureRef
+	alias.Name = "alternate"
+	require.True(t, isConflict(c.DeleteSandbox(t.Context(), alias)))
+	req := Request{Sandbox: &alias, Input: []acp.ContentBlock{acp.TextBlock("test")}}
+	_, err := c.Run(t.Context(), req, nil)
+	require.True(t, isConflict(err))
+	alias.ID = "other"
+	_, err = c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	close(p.release)
+	require.ErrorIs(t, <-done, sandbox.ErrTemporary)
+	require.ErrorIs(t, c.checkRetirements(fixtureRef), sandbox.ErrState)
+	require.NoError(t, c.DeleteSandbox(t.Context(), fixtureRef))
+	require.NoError(t, c.checkRetirements(fixtureRef))
+}
+
+type lostStart struct{ *fixtureProvider }
+
+func (p lostStart) OpenProcess(context.Context, sandbox.SandboxRef, sandbox.Command) (sandbox.Process, error) {
+	return nil, &sandbox.Error{Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown}
+}
+
+func TestSkipRetirementTracking(t *testing.T) {
+	for _, p := range []Provider{lostStart{&fixtureProvider{}}, &fixtureProvider{disconnect: true}, &immutableFixture{fixtureProvider: &fixtureProvider{disconnect: true}}} {
+		c := reusableClient(t, p, 0)
+		for _, id := range []string{"one", "two"} {
+			ref := fixtureRef
+			ref.ID = id
+			_, err := c.Run(t.Context(), Request{Sandbox: &ref, Input: []acp.ContentBlock{acp.TextBlock("test")}}, nil)
+			require.Error(t, err)
+		}
+		c.mu.Lock()
+		records := len(c.processes)
+		c.mu.Unlock()
+		require.Zero(t, records)
+	}
+}
+
+func TestUnconfirmedProcessRecords(t *testing.T) {
+	for _, p := range []Provider{lostStart{&fixtureProvider{}}, &fixtureProvider{disconnect: true}} {
+		mutable := struct {
+			Provider
+			sandbox.HeaderUpdater
+		}{p, &headerFixtureProvider{}}
+		c := reusableClient(t, mutable, 0)
+		for range 12 {
+			_, err := c.Run(t.Context(), Request{Sandbox: &fixtureRef, Input: []acp.ContentBlock{acp.TextBlock("test")}}, nil)
+			require.Error(t, err)
+		}
+		require.Eventually(t, func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for record := range c.processes {
+				return len(c.processes) == 1 && record.unresolved
+			}
+			return false
+		}, time.Second, time.Millisecond)
+		require.ErrorIs(t, c.prepareHeaderUpdate(&activeRun{}, fixtureRef, headerKey(map[string]map[string]string{})), sandbox.ErrState)
+		require.NoError(t, c.DeleteSandbox(t.Context(), fixtureRef))
+		require.NoError(t, c.checkRetirements(fixtureRef))
 	}
 }
