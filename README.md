@@ -97,3 +97,11 @@ Inspect `*enclave.Error` with `errors.As`. Use `Category()` for the failure reas
 ## Verification
 
 Run `./scripts/test.sh` and `./scripts/test.sh -race` to cover the SDK, examples and four driver modules. The Go workspace lets you run the examples from the repository root. Use `GOWORK=off go test ./...` to test the SDK in isolation. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.
+
+## Publishing a release
+
+In [Actions → Release](https://github.com/kelindar/enclave/actions/workflows/release.yml), select **Run workflow** on the default branch and enter the next stable version, including the `v` prefix. The workflow tests the workspace, tags the SDK, then updates and tests each driver against the published SDK. It pushes one dependency commit and all driver tags together. The default branch must allow pushes from GitHub Actions.
+
+For example, `v0.1.1` produces an SDK release titled `v0.1.1` and an Upstash release titled `v0.1.1-upstash` with the Go module tag `driver/upstash/v0.1.1`. The SDK stays marked as latest.
+
+If publishing is interrupted, re-run the original workflow run to use the same source commit. Existing tags stay in place and the workflow skips published releases.
