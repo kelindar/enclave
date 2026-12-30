@@ -1,4 +1,4 @@
-package agent_test
+package main
 
 import (
 	"bufio"
@@ -194,7 +194,7 @@ func TestLiveEino(t *testing.T) {
 			runEinoSetup(t, ctx, provider, ref, "mkdir", "-p", remoteDir)
 			worker := path.Join(remoteDir, "worker")
 			fixture := path.Join(remoteDir, "gateway")
-			uploadEinoBinary(t, ctx, provider, ref, arch, "../../cmd/enclave-eino", worker)
+			uploadEinoBinary(t, ctx, provider, ref, arch, "github.com/kelindar/enclave/cmd/enclave-eino", worker)
 			uploadEinoBinary(t, ctx, provider, ref, arch, "./testdata/eino-gateway", fixture)
 			ca := path.Join(remoteDir, "fixture-ca.pem")
 			gateway, endpoint := startEinoGateway(t, ctx, provider, ref, fixture, ca, "127.0.0.1:0")

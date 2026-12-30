@@ -13,9 +13,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/agent"
-	"github.com/kelindar/enclave/examples/chatrunner"
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/kelindar/enclave/internal/qualification/chatrunner"
 	"github.com/stretchr/testify/require"
 )
 

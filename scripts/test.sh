@@ -2,6 +2,6 @@
 # Go's ./... skips nested modules.
 set -eu
 cd "$(dirname "$0")/.."
-for module in . driver/*; do
+for module in . examples driver/*; do
     (cd "$module" && go test "$@" ./...)
 done

@@ -6,7 +6,7 @@ This preview changes the public API. See the [migration guide and API inventory]
 
 ## Run a command
 
-Install with `go get github.com/kelindar/enclave/driver/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
+Install with `go get github.com/kelindar/enclave github.com/kelindar/enclave/driver/sprites` and export `SPRITES_TOKEN`. This program creates a billable Sprite and attempts deletion even if the command fails.
 
 ```go
 package main
@@ -73,7 +73,7 @@ Use `nil` for `onEvent` to discard events. To resume a conversation later, persi
 
 `Run` keeps completed Eino turns in memory. Keep the messages immutable. For application-owned history, use `Turn` with `agent.Turn{ID: id, Input: blocks, History: history}`. Save the returned message delta once when `err == nil && result.Complete()`. After a restart call `enclave.Open(ctx, provider, saved.Sandbox)`, then `agent.Open(box, saved, config)`. Supply a non-nil transcript on the first resumed Eino turn. An empty slice explicitly selects an empty transcript.
 
-The [chat runner example](examples/chatrunner/runner.go) shows how to persist session readiness, publish events and commit a completed message delta. After supplying explicit history, keep supplying it on every Eino turn. Enclave leaves that transcript with the application.
+The [chat runner example](internal/qualification/chatrunner/runner.go) shows how to persist session readiness, publish events and commit a completed message delta. After supplying explicit history, keep supplying it on every Eino turn. Enclave leaves that transcript with the application.
 
 ## Providers and examples
 
@@ -96,4 +96,4 @@ Inspect `*enclave.Error` with `errors.As`. Use `Category()` for the failure reas
 
 ## Verification
 
-Run `./scripts/test.sh` and `./scripts/test.sh -race` to cover the SDK and all four driver modules. Go skips nested modules when running `go test ./...` from the repository root. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.
+Run `./scripts/test.sh` and `./scripts/test.sh -race` to cover the SDK, examples and four driver modules. The Go workspace lets you run the examples from the repository root. Use `GOWORK=off go test ./...` to test the SDK in isolation. The [qualification record](docs/coverage.md) describes opt-in live tests and remaining gaps.

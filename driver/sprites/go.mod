@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
-	github.com/kelindar/enclave v0.0.0-20261230163140-225070f79bf2
+	github.com/kelindar/enclave v0.0.0-20261229201937-df7a77c973bb
 	github.com/stretchr/testify v1.11.1
 	github.com/superfly/sprites-go v0.2.3
 )

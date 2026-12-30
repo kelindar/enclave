@@ -41,7 +41,7 @@ box, err := enclave.New(ctx, provider, name)
 
 The repository also retains a developer CLI for live adapter checks, snapshot recovery, credential rotation and automatic worker uploads. The following commands use that internal harness. Use the [public SDK](../README.md) in applications.
 
-For the demo, set `ENCLAVE_UPSTASH_SNAPSHOT_ID` and `ENCLAVE_AGENT_ARGV=["/usr/local/bin/enclave-eino"]`. Configure `ENCLAVE_AGENT_MODEL`, `ENCLAVE_AGENT_MODEL_URL` and `ENCLAVE_AGENT_MCP_URL`. For one external bearer on both paths, set `ENCLAVE_AGENT_OUTBOUND_URL` to the HTTPS origin, plus `ENCLAVE_AGENT_OUTBOUND_TOKEN` and `ENCLAVE_AGENT_OUTBOUND_EXPIRES_AT`. Leave the model and MCP token variables empty. Run `go run ./internal/qualification/agent -provider upstash -session-file chat.json -chat`. Use a different session file per account and conversation. The demo uses provider network defaults. Apply an explicit policy in production.
+For the demo, set `ENCLAVE_UPSTASH_SNAPSHOT_ID` and `ENCLAVE_AGENT_ARGV=["/usr/local/bin/enclave-eino"]`. Configure `ENCLAVE_AGENT_MODEL`, `ENCLAVE_AGENT_MODEL_URL` and `ENCLAVE_AGENT_MCP_URL`. For one external bearer on both paths, set `ENCLAVE_AGENT_OUTBOUND_URL` to the HTTPS origin, plus `ENCLAVE_AGENT_OUTBOUND_TOKEN` and `ENCLAVE_AGENT_OUTBOUND_EXPIRES_AT`. Leave the model and MCP token variables empty. Run `go run ./examples/qualification -provider upstash -session-file chat.json -chat`. Use a different session file per account and conversation. The demo uses provider network defaults. Apply an explicit policy in production.
 
 A missing restore response leaves creation uncertain. Use `ResolveName` in the original account and region with the exact saved name. Preserve the pending record on absence, ambiguity or provider errors. On a match, persist the immutable ID. A recovered box alone gives no evidence of prompt execution. Only delete a confirmed resource. If deletion loses its response, check status by ID before clearing the record.
 
@@ -56,7 +56,7 @@ ENCLAVE_AGENT_MODEL_TOKEN=your-token
 ENCLAVE_AGENT_MODEL_EXPIRES_AT=2030-01-01T00:00:00Z
 ```
 
-Start the [interactive demo](../internal/qualification/agent/main.go) with `go run ./internal/qualification/agent -chat -provider sprites`. Each line sends one turn. The first message creates the sandbox. Follow-ups reuse its session and send the saved conversation history.
+Start the [interactive demo](../examples/qualification/main.go) with `go run ./examples/qualification -chat -provider sprites`. Each line sends one turn. The first message creates the sandbox. Follow-ups reuse its session and send the saved conversation history.
 
 ```text
 You> Remember that our project is named Juniper.
@@ -70,22 +70,22 @@ With `ENCLAVE_AGENT_ARGV` empty, interactive mode builds the Eino worker locally
 
 ### Batch prompts
 
-Run the [agent example](../internal/qualification/agent/main.go) with the preinstalled Eino worker and your configured model and MCP endpoints. The example reads `.env`. With `-session-file`, it records the recovery input before provisioning, saves the sandbox as soon as creation is confirmed, saves the session before dispatch and updates history after each turn.
+Run the [agent example](../examples/qualification/main.go) with the preinstalled Eino worker and your configured model and MCP endpoints. The example reads `.env`. With `-session-file`, it records the recovery input before provisioning, saves the sandbox as soon as creation is confirmed, saves the session before dispatch and updates history after each turn.
 
 ```sh
 # ENCLAVE_AGENT_ARGV must name the remote executable and optional arguments.
-go run ./internal/qualification/agent -provider sprites -session-file chat.json 'Explain this project' 'Summarize your previous answer'
-go run ./internal/qualification/agent -provider sprites -session-file chat.json 'Continue the saved chat'
-go run ./internal/qualification/agent -provider sprites -session-file chat.json -delete
+go run ./examples/qualification -provider sprites -session-file chat.json 'Explain this project' 'Summarize your previous answer'
+go run ./examples/qualification -provider sprites -session-file chat.json 'Continue the saved chat'
+go run ./examples/qualification -provider sprites -session-file chat.json -delete
 ```
 
 Run multiple prompt arguments in one invocation to exercise warm process reuse. `-idle-timeout=0` selects cold continuation; `-cancel-after=2s` requests cancellation on the last turn, and `-delete-after` deletes the sandbox only if at least one turn ran and every turn completed and was saved successfully. A failed delete keeps the session file. Optional `ENCLAVE_AGENT_NEXT_MODEL_*`, `ENCLAVE_AGENT_NEXT_MCP_*`, and `ENCLAVE_AGENT_NEXT_OUTBOUND_*` credentials take effect on the third prompt. `ENCLAVE_AGENT_OUTBOUND_*` selects provider-controlled external injection; Cloudflare supports replacement with confirmed retirement, while Upstash preserves its creation-time binding.
 
-Run `go test -v ./internal/qualification/agent -run TestAgentDemo` to verify that the demo passes caller-owned history, replacement credentials and session references across turns, persists its state, and requests cancellation. The SDK and live Eino tests cover ACP transport, credential rotation and process reuse.
+Run `go test -v ./examples/qualification -run TestAgentDemo` to verify that the demo passes caller-owned history, replacement credentials and session references across turns, persists its state, and requests cancellation. The SDK and live Eino tests cover ACP transport, credential rotation and process reuse.
 
 Run `go test -v ./cmd/enclave-eino -run TestWorkerProcess` for the real ACP worker subprocess with local mock inference and MCP gateways. It exercises streaming, MCP tool calls, text and image attachments, ordered structured history, cold continuation, cancellation and an unauthorized model response. This test needs loopback HTTP access and uses fixture tokens only.
 
-Export your provider credentials and run `ENCLAVE_LIVE=1 go test ./internal/agent -run '^TestLiveEino$' -v` to run the actual Eino worker in disposable provider sandboxes using authenticated HTTPS fixtures hosted in the sandbox itself. The test installs its own architecture-matched binaries, verifies warm reuse, caller history and cold continuation with rotated credentials, and deletes the test sandboxes. No model or external MCP account is needed. Current [live qualification results](coverage.md#live-eino-qualification--2026-12-24-utc) cover Upstash and Sprites.
+Export your provider credentials and run `ENCLAVE_LIVE=1 go test ./examples/agent -run '^TestLiveEino$' -v` to run the actual Eino worker in disposable provider sandboxes using authenticated HTTPS fixtures hosted in the sandbox itself. The test installs its own architecture-matched binaries, verifies warm reuse, caller history and cold continuation with rotated credentials, and deletes the test sandboxes. No model or external MCP account is needed. Current [live qualification results](coverage.md#live-eino-qualification--2026-12-24-utc) cover Upstash and Sprites.
 
 The `-session-file` flag chooses the local reference and history file. Only complete turns enter `History`. Cancelled, truncated or failed turns with returned messages are retained in `Interrupted` for inspection and excluded from subsequent prompts. A saved file from an older example with a trailing unfinished tool group is reconciled on continuation. `-cwd` selects the remote working directory. Keep the same provider, worker and working directory for continuation. `-delete` explicitly destroys the saved sandbox. If you configure a model token or MCP token, its corresponding `EXPIRES_AT` value must be an absolute RFC3339 timestamp. Reuse valid tokens or supply a replacement on a later invocation. A caller-provided `CredentialSource` can perform the equivalent check without regenerating credentials on each turn.
 
