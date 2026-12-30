@@ -1,0 +1,14 @@
+{
+  "name": "enclave-bridge-conformance",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-07",
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "containers": [{
+    "class_name": "SandboxFixture",
+    "scheduling_policy": "durable_object",
+    "images": { "workspace": { "dockerfile": "./Dockerfile" } }
+  }],
+  "durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "SandboxFixture" }] },
+  "exports": { "SandboxFixture": { "type": "durable-object", "storage": "sqlite" } }
+}
