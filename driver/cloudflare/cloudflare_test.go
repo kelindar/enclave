@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/driver/cloudflare"
 	"github.com/kelindar/enclave/internal/conformance"
+	driver "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +22,7 @@ func TestCreate(t *testing.T) {
 		assert.Regexp(t, "^/v1/sandboxes/enclave-[a-f0-9]+$", r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	box, err := enclave.New(t.Context(), cloudflare.New("https://fixture.example", "fixture"))
+	ref, err := driver.Create(t.Context(), cloudflare.New("https://fixture.example", "fixture"), "")
 	require.NoError(t, err)
-	require.NotEmpty(t, box.Ref().ID)
+	require.NotEmpty(t, ref.ID)
 }

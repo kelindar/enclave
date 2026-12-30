@@ -2,12 +2,20 @@
 
 The root package is now `enclave`. The module path is unchanged. This release breaks source compatibility. Keep existing serialized workspace and conversation references.
 
+## From v0.1.0
+
+Replace `enclave.New` with `enclave.Create` and pass a recovery name as `enclave.WithName(name)`. After successful creation, use `defer box.Close()`. Closing an unnamed workspace requests deletion with an independent 30-second timeout. Named and reopened workspaces survive by default. Both constructors accept `enclave.WithDeleteOnClose(bool)`. Only `Create` accepts `WithName`.
+
+`Open(ctx, provider, ref)` still requires a saved reference. Its new variadic signature affects code that assigns it to a fixed function type. Use `box.Delete(ctx)` for explicit deletion. Check the error if cleanup matters.
+
+## From earlier previews
+
 Each provider is now a separate Go module. Change imports from `github.com/kelindar/enclave/<provider>` to `github.com/kelindar/enclave/driver/<provider>` for `cloudflare`, `munito`, `sprites` and `upstash`. Run `go mod tidy` after updating imports. The move keeps the package names and constructors. The old paths have been removed.
 
 | Previous call or type | New application code |
 |---|---|
-| `sprites.New(sprites.Config{Token: token})` and `client.Create(ctx, opts)` | `box, err := enclave.New(ctx, sprites.New(token))` |
-| `sandbox.CreateOptions{RequestID: name}` | `enclave.New(ctx, provider, name)` for durable provisioning |
+| `sprites.New(sprites.Config{Token: token})` and `client.Create(ctx, opts)` | `box, err := enclave.Create(ctx, sprites.New(token))` |
+| `sandbox.CreateOptions{RequestID: name}` | `enclave.Create(ctx, provider, enclave.WithName(name))` for durable provisioning |
 | `sandbox.SandboxRef` | `enclave.Ref` returned by `box.Ref()` |
 | Repeated provider calls with a saved reference | `enclave.Open(ctx, provider, ref)` once, then methods on the box |
 | `client.Exec(ctx, ref, cmd)` | `box.Exec(ctx, cmd)` for direct arguments or `box.Run(ctx, script)` for trusted shell text |
@@ -49,15 +57,15 @@ The baseline is commit `9e0a0b1`, before PR #1. The count includes exported pack
 
 | Package | Before PR | Previous revision | Now | Fields before PR | Fields now |
 |---|---:|---:|---:|---:|---:|
-| root | 78 | 63 | 34 | 21 | 23 |
+| root | 78 | 63 | 37 | 21 | 23 |
 | agent | 48 | 29 | 17 | 59 | 42 |
 | cloudflare | 58 | 1 | 1 | 41 | 0 |
 | munito | 71 | 3 | 3 | 131 | 5 |
 | sprites | 107 | 2 | 2 | 112 | 0 |
 | upstash | 101 | 3 | 3 | 128 | 6 |
-| **Total** | **463** | **101** | **60** | **492** | **76** |
+| **Total** | **463** | **101** | **63** | **492** | **76** |
 
-The public name count fell by 87.0% from the base and 40.6% from revision `ee90155`. Exported fields fell from 80 to 76 in this revision.
+The public name count fell by 86.4% from the base and 37.6% from revision `ee90155`. Exported fields fell from 80 to 76 in this revision.
 
 <details>
 <summary>root</summary>
@@ -68,7 +76,7 @@ The public name count fell by 87.0% from the base and 40.6% from revision `ee901
 
 **After**
 
-`Command`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `File`, `File.Read`, `File.Write`, `New`, `Open`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Cleanup`, `Sandbox.Delete`, `Sandbox.Exec`, `Sandbox.File`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Write`, `Status`
+`Command`, `Create`, `Error`, `Error.Category`, `Error.Error`, `Error.Is`, `Error.Unwrap`, `File`, `File.Read`, `File.Write`, `Open`, `Option`, `Process`, `Process.Close`, `Process.ID`, `Process.Resize`, `Process.Wait`, `Provider`, `Ref`, `Result`, `Sandbox`, `Sandbox.Attach`, `Sandbox.AttachTerminal`, `Sandbox.Close`, `Sandbox.Delete`, `Sandbox.Exec`, `Sandbox.File`, `Sandbox.Read`, `Sandbox.Ref`, `Sandbox.Run`, `Sandbox.Start`, `Sandbox.Status`, `Sandbox.Terminal`, `Sandbox.Write`, `Status`, `WithDeleteOnClose`, `WithName`
 
 </details>
 

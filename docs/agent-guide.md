@@ -34,7 +34,7 @@ provider := upstash.Config{
     APIKey: key, Snapshot: seed, Headers: headers,
     AllowedDomains: []string{host},
 }.Provider()
-box, err := enclave.New(ctx, provider, name)
+box, err := enclave.Create(ctx, provider, enclave.WithName(name))
 ```
 
 ## Internal qualification CLI

@@ -9,7 +9,7 @@ import (
 	driver "github.com/kelindar/enclave/internal/driver"
 )
 
-// New configures a Sprites account. New and Open in enclave report configuration errors.
+// New configures a Sprites account. Create and Open in enclave report configuration errors.
 func New(token string) enclave.Provider {
 	p, err := native.New(native.Config{Token: token})
 	return driver.Configure(p, err, nil)

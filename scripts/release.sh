@@ -60,6 +60,10 @@ for dir in "${drivers[@]}"; do
     git add "$dir/go.mod" "$dir/go.sum"
 done
 
+# The examples import all drivers, so their minimum SDK version moves too.
+(cd examples && go mod tidy && go test -mod=readonly ./...)
+git add examples/go.mod examples/go.sum
+
 if [[ -z $published ]]; then
     git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
         commit -m "Require Enclave SDK $version in all drivers"

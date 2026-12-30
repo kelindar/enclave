@@ -21,11 +21,11 @@ func WithSandbox(p enclave.Provider, name string, run func(context.Context, *enc
 	ctx, cancel := context.WithTimeout(interrupt, 4*time.Minute)
 	defer cancel()
 	fmt.Fprintln(os.Stderr, "Recovery name", name)
-	box, err := enclave.New(ctx, p, name)
+	box, err := enclave.Create(ctx, p, enclave.WithName(name), enclave.WithDeleteOnClose(true))
 	if err != nil {
 		return err
 	}
-	defer box.Cleanup(ctx, &err)
+	defer func() { err = errors.Join(err, box.Close()) }()
 	if err := json.NewEncoder(os.Stdout).Encode(box.Ref()); err != nil {
 		return err
 	}

@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/driver/munito"
 	"github.com/kelindar/enclave/internal/conformance"
+	driver "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +22,7 @@ func TestOffline(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"sbx_1","status":"running"}`))
 	})
 	p := munito.Config{APIKey: "key", Endpoint: "https://fixture.example", Template: "go", Offline: true}
-	box, err := enclave.New(t.Context(), p.Provider(), "build")
+	ref, err := driver.Create(t.Context(), p.Provider(), "build")
 	require.NoError(t, err)
-	require.Equal(t, "sbx_1", box.Ref().ID)
+	require.Equal(t, "sbx_1", ref.ID)
 }
