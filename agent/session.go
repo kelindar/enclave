@@ -44,7 +44,6 @@ type Turn struct {
 // Session owns its worker connection. Use one session at a time per sandbox
 // when using sandbox-wide outbound credentials. Close it after the last turn.
 type Session struct {
-	client   *runner.Client
 	session  *runner.Session
 	defaults runner.Request
 }
@@ -76,6 +75,30 @@ func connect(box *enclave.Sandbox, c Config, ref *Ref) (*Session, error) {
 	if err := driver.ValidateCommand(cmd); err != nil {
 		return nil, err
 	}
+	req := c.request()
+	launch, err := runner.WorkerLaunch(cmd, req, c.ACP)
+	if err != nil {
+		return nil, err
+	}
+	client, err := runner.New(p, runner.Config{
+		Cwd: dir, Launch: launch,
+		MinimumTokenValidity: c.MinimumTokenValidity,
+		ProcessIdleTimeout:   c.IdleTimeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ref == nil {
+		return &Session{session: client.NewSession(box.Ref()), defaults: req}, nil
+	}
+	session, err := client.OpenSession(*ref)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{session: session, defaults: req}, nil
+}
+
+func (c Config) request() runner.Request {
 	req := runner.Request{
 		Model:      runner.ModelConfig{Name: c.Model.Name, BaseURL: c.Model.BaseURL, Auth: c.Model.Auth.binding()},
 		Settings:   runner.EinoSettings{Instructions: c.Instructions, LocalTools: c.LocalTools, MaxSteps: c.MaxSteps, Temperature: c.Temperature},
@@ -91,32 +114,7 @@ func connect(box *enclave.Sandbox, c Config, ref *Ref) (*Session, error) {
 			req.Outbound[i] = auth.binding()
 		}
 	}
-	launch := runner.EinoLaunch(cmd)
-	if c.ACP {
-		var err error
-		launch, err = runner.GenericLaunch(cmd, req)
-		if err != nil {
-			return nil, err
-		}
-	}
-	client, err := runner.New(p, runner.Config{
-		Cwd: dir, Launch: launch,
-		MinimumTokenValidity: c.MinimumTokenValidity,
-		ProcessIdleTimeout:   c.IdleTimeout,
-	})
-	if err != nil {
-		return nil, err
-	}
-	s := &Session{client: client, defaults: req}
-	if ref == nil {
-		s.session = client.NewSession(box.Ref())
-	} else {
-		s.session, err = client.OpenSession(*ref)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return s, nil
+	return req
 }
 
 // Ref includes the session ID once SessionReady has been emitted.
@@ -138,4 +136,4 @@ func (s *Session) Turn(ctx context.Context, t Turn, emit func(Event) error) (Res
 }
 
 // Close releases local worker resources. The remote sandbox survives.
-func (s *Session) Close() error { return s.client.Close() }
+func (s *Session) Close() error { return s.session.CloseClient() }

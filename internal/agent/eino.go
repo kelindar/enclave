@@ -16,17 +16,13 @@ import (
 
 // EinoSettings configures a single turn in the sandbox worker. With no local
 // tools configured, the worker has only the caller's MCP tools.
-type EinoSettings struct {
-	Instructions string `json:"instructions,omitempty"`
-	// LocalTools accepts filesystem, shell and skills.
-	LocalTools []string `json:"local_tools,omitempty"`
-	MaxSteps   int      `json:"max_steps,omitempty"`
-	// Temperature ranges from 0 to 2. Nil uses the model default.
-	Temperature *float32 `json:"temperature,omitempty"`
-}
+type EinoSettings = einowire.Settings
 
-// GenericLaunch rejects Eino-only settings for plain ACP workers.
-func GenericLaunch(command sandbox.Command, req Request) (Launch, error) {
+// WorkerLaunch rejects Eino-only settings for plain ACP workers.
+func WorkerLaunch(command sandbox.Command, req Request, generic bool) (Launch, error) {
+	if !generic {
+		return EinoLaunch(command), nil
+	}
 	if req.Model.configured() || requiresEino(req) {
 		return Launch{}, sandbox.Unsupported("configure Eino options for generic ACP")
 	}
@@ -40,7 +36,7 @@ func requiresEino(req Request) bool {
 }
 
 func einoPromptMeta(req Request) (acp.Meta, error) {
-	prompt := einowire.Prompt{History: req.History, Settings: einowire.Settings(req.Settings)}
+	prompt := einowire.Prompt{History: req.History, Settings: req.Settings}
 	if err := prompt.Validate(); err != nil {
 		return nil, err
 	}

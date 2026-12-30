@@ -2,6 +2,8 @@
 
 The root package is now `enclave`. The module path is unchanged. This release breaks source compatibility. Keep existing serialized workspace and conversation references.
 
+Each provider is now a separate Go module. Change imports from `github.com/kelindar/enclave/<provider>` to `github.com/kelindar/enclave/driver/<provider>` for `cloudflare`, `munito`, `sprites` and `upstash`. Run `go mod tidy` after updating imports. The move keeps the package names and constructors. The old paths have been removed.
+
 | Previous call or type | New application code |
 |---|---|
 | `sprites.New(sprites.Config{Token: token})` and `client.Create(ctx, opts)` | `box, err := enclave.New(ctx, sprites.New(token))` |
@@ -33,7 +35,7 @@ For a chat service, use the durable transcript as the authority. Bind the saved 
 
 ## Changes since the first revision of PR #1
 
-The [runner example](../examples/chatrunner/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials on `Config.Model.Auth`, server credentials on each entry of `Config.MCP`, and tool settings directly on `Config`. The default worker is `enclave-eino`. Set `Worker` to an argument vector to override it.
+The [runner example](../internal/qualification/chatrunner/runner.go) uses `session.Turn` for application-owned history. Supply a non-nil transcript on every subsequent Eino turn. The SDK keeps local history only for conversations that have never supplied an explicit transcript. Configure model credentials on `Config.Model.Auth`, server credentials on each entry of `Config.MCP`, and tool settings directly on `Config`. The default worker is `enclave-eino`. Set `Worker` to an argument vector to override it.
 
 `agent.Event` carries all updates. Compare `event.Type` with `agent.SessionReady` when persisting identity. The other event values are `session.update`, `permission.requested`, `permission.resolved`, `turn.completed` and `turn.failed`. Read tool progress from `event.Tool`. Permission decisions still use the synchronous permission callback.
 

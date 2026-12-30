@@ -1,9 +1,9 @@
 package main
 
 import (
+	"github.com/kelindar/enclave/driver/munito"
 	"github.com/kelindar/enclave/examples/internal/prreview"
 	"github.com/kelindar/enclave/internal/demoenv"
-	"github.com/kelindar/enclave/munito"
 )
 
 func main() {

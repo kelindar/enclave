@@ -365,16 +365,16 @@ rtk go test -count=1 ./...
 rtk go test -race ./...
 rtk go vet ./...
 rtk go test ./internal/agent/... -count=1
-rtk go test ./internal/upstash ./internal/sprites ./internal/cloudflare ./internal/munito -count=1
+rtk go test github.com/kelindar/enclave/driver/upstash/internal/upstash github.com/kelindar/enclave/driver/sprites/internal/sprites github.com/kelindar/enclave/driver/cloudflare/internal/cloudflare github.com/kelindar/enclave/driver/munito/internal/munito -count=1
 ```
 
 Add new tests under the relevant packages and give the shared agent live test a clear `TestLiveEino` entry point with provider subtests. Reuse `internal/conformance.RequireLive` and cleanup helpers. Example live commands, once the test entry point exists:
 
 ```sh
-ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Upstash$' -v -count=1
-ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Sprites$' -v -count=1
-ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Cloudflare$' -v -count=1
-ENCLAVE_LIVE=1 rtk go test ./internal/agent -run '^TestLiveEino/Munito$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./examples/agent -run '^TestLiveEino/Upstash$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./examples/agent -run '^TestLiveEino/Sprites$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./examples/agent -run '^TestLiveEino/Cloudflare$' -v -count=1
+ENCLAVE_LIVE=1 rtk go test ./examples/agent -run '^TestLiveEino/Munito$' -v -count=1
 ```
 
 Verify the live command actually selects the named test and does not report zero tests or a skipped case as a pass. Use a separate explicit invocation for real harness/model tests that may accrue inference charges. Run the Cloudflare Worker `npx wrangler deploy --dry-run --containers-rollout none` inside its fixture directory before any live Worker verification.

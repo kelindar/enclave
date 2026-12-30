@@ -107,25 +107,27 @@ func TestEinoMissingResult(t *testing.T) {
 }
 
 func TestEinoHistoryGuards(t *testing.T) {
-	for _, tc := range []struct {
+	for name, tc := range map[string]struct {
 		role schema.RoleType
 		eino bool
 		want error
 	}{
-		{"unknown", true, sandbox.ErrInvalid},
-		{schema.User, false, sandbox.ErrUnsupported},
+		"invalid role":   {"unknown", true, sandbox.ErrInvalid},
+		"generic worker": {schema.User, false, sandbox.ErrUnsupported},
 	} {
-		provider := newEinoFixtureProvider(tc.eino)
-		_, err := reusableClient(t, provider, 0).Run(t.Context(), Request{
-			Input:   []acp.ContentBlock{acp.TextBlock("current")},
-			History: []*schema.Message{{Role: tc.role, Content: "prior"}},
-		}, nil)
-		require.ErrorIs(t, err, tc.want)
-		require.Zero(t, provider.prompts.Load())
-		if tc.eino {
-			require.Zero(t, provider.created.Load())
-			require.Zero(t, provider.opened.Load())
-		}
+		t.Run(name, func(t *testing.T) {
+			provider := newEinoFixtureProvider(tc.eino)
+			_, err := reusableClient(t, provider, 0).Run(t.Context(), Request{
+				Input:   []acp.ContentBlock{acp.TextBlock("current")},
+				History: []*schema.Message{{Role: tc.role, Content: "prior"}},
+			}, nil)
+			require.ErrorIs(t, err, tc.want)
+			require.Zero(t, provider.prompts.Load())
+			if tc.eino {
+				require.Zero(t, provider.created.Load())
+				require.Zero(t, provider.opened.Load())
+			}
+		})
 	}
 }
 
@@ -147,4 +149,60 @@ func failureOutcome(t *testing.T, err error) sandbox.Outcome {
 
 func newEinoFixtureProvider(eino bool) *fixtureProvider {
 	return &fixtureProvider{prompt: make(chan json.RawMessage, 8), eino: eino, sendMessages: true}
+}
+
+func TestWorkerContract(t *testing.T) {
+	for name, caps := range map[string]map[string]any{
+		"missing capabilities": {},
+		"wrong version":        {"major": 2, "turn_id": true},
+		"missing turn ID":      {"major": 1},
+		"supported":            {"major": 1, "turn_id": true, "tool_events": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newEinoFixtureProvider(true)
+			p.workerCaps = caps
+			p.serverMCP = make(chan json.RawMessage, 2)
+			c := reusableClient(t, p, 0)
+			req := Request{TurnID: "test", Input: []acp.ContentBlock{acp.TextBlock("test")}}
+			_, err := c.Run(t.Context(), req, nil)
+			if caps["major"] == 1 && caps["turn_id"] == true {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, sandbox.ErrUnsupported)
+			require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+			require.Zero(t, p.prompts.Load())
+			req.Session = &SessionRef{Sandbox: fixtureRef, SessionID: "native"}
+			_, err = c.Run(t.Context(), req, nil)
+			require.ErrorIs(t, err, sandbox.ErrUnsupported)
+			require.Empty(t, p.serverMCP)
+			require.Zero(t, p.resumed.Load())
+			require.Zero(t, p.prompts.Load())
+		})
+	}
+	c := reusableClient(t, &fixtureProvider{}, 0)
+	for _, id := range []string{"bad\nheader", "unsupported"} {
+		r, err := c.Run(t.Context(), Request{TurnID: id, Input: []acp.ContentBlock{acp.TextBlock("test")}}, nil)
+		require.Equal(t, id, r.TurnID)
+		require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+	}
+}
+
+func TestWarmWorkerContract(t *testing.T) {
+	p := newEinoFixtureProvider(true)
+	p.workerCaps = map[string]any{"major": 1, "turn_id": true}
+	c := reusableClient(t, p, time.Minute)
+	req := Request{TurnID: "first", Input: []acp.ContentBlock{acp.TextBlock("test")}}
+	first, err := c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	req.Session = &first.Session
+	req.TurnID = "warm"
+	_, err = c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	req.Settings.LocalTools = []string{"shell"}
+	_, err = c.Run(t.Context(), req, nil)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+	require.Equal(t, int32(1), p.opened.Load())
+	require.Equal(t, int32(2), p.prompts.Load())
 }

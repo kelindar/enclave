@@ -29,10 +29,13 @@ func (c *Client) NewSession(box sandbox.SandboxRef) *Session {
 // OpenSession binds a saved reference. The first Run resumes it remotely.
 func (c *Client) OpenSession(ref SessionRef) (*Session, error) {
 	if ref.SessionID == "" || ref.Sandbox.ID == "" {
-		return nil, failure("open session", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+		return nil, sandbox.Invalid("open session")
 	}
 	return &Session{client: c, ref: ref}, nil
 }
+
+// CloseClient releases the client owned by a standalone SDK session.
+func (s *Session) CloseClient() error { return s.client.Close() }
 
 // Ref returns the current reference. SessionID is empty until SessionReady.
 func (s *Session) Ref() SessionRef {
@@ -51,24 +54,23 @@ func Text(prompt string) Request {
 // replay an uncertain turn. Overlapping calls fail without dispatch.
 func (s *Session) Run(ctx context.Context, req Request, emit EventHandler) (Result, error) {
 	if req.Session != nil || req.Sandbox != nil || req.Create != (sandbox.CreateOptions{}) {
-		return Result{}, failure("override session target", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+		return Result{}, sandbox.Invalid("override session target")
 	}
 	s.mu.Lock()
-	if s.running {
-		s.mu.Unlock()
-		return Result{}, failure("run busy session", sandbox.ErrConflict, sandbox.NotDispatched, nil)
-	}
 	ref := s.ref
 	local := req.History == nil
-	if s.client.config.Launch.Eino && local {
+	switch {
+	case s.running:
+		s.mu.Unlock()
+		return Result{}, failure("run busy session", sandbox.ErrConflict, sandbox.NotDispatched, nil)
+	case !local:
+		s.history = nil
+	case s.client.config.Launch.Eino:
 		if ref.SessionID != "" && s.history == nil {
 			s.mu.Unlock()
-			return Result{}, failure("restore session history", sandbox.ErrInvalid, sandbox.NotDispatched, nil)
+			return Result{}, sandbox.Invalid("restore session history")
 		}
 		req.History = s.history
-	}
-	if !local {
-		s.history = nil
 	}
 	s.running = true
 	s.mu.Unlock()

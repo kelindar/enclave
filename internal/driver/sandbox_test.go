@@ -3,22 +3,11 @@ package sandbox_test
 import (
 	"bytes"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"path/filepath"
-	"reflect"
-	"strings"
-	"testing"
-
-	"github.com/kelindar/enclave/internal/cloudflare"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/execwire"
-	"github.com/kelindar/enclave/internal/munito"
-	"github.com/kelindar/enclave/internal/sprites"
-	"github.com/kelindar/enclave/internal/upstash"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"testing"
 )
 
 func TestReference(t *testing.T) {
@@ -49,43 +38,4 @@ func TestCapture(t *testing.T) {
 	assert.Equal(t, 8, n)
 	assert.True(t, capture.Truncated())
 	assert.Equal(t, chunk, capture.Bytes())
-}
-
-func TestProviderExamples(t *testing.T) {
-	shared := exampleCalls(t, "../qualification/internal/demo")
-	for _, client := range []any{(*cloudflare.Client)(nil), (*munito.Client)(nil), (*sprites.Client)(nil), (*upstash.Client)(nil)} {
-		typ := reflect.TypeOf(client)
-		_, provider := filepath.Split(typ.Elem().PkgPath())
-		t.Run(provider, func(t *testing.T) {
-			calls := exampleCalls(t, filepath.Join("../qualification", provider))
-			for i := range typ.NumMethod() {
-				name := typ.Method(i).Name
-				assert.True(t, calls[name] || shared[name], "missing example for %s.%s", provider, name)
-			}
-		})
-	}
-}
-
-func exampleCalls(t *testing.T, dir string) map[string]bool {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	require.NoError(t, err)
-	require.NotEmpty(t, files)
-	calls := map[string]bool{}
-	fset := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") && filepath.Base(file) != "demo_main_test.go" {
-			continue
-		}
-		source, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
-		require.NoError(t, err)
-		for node := range ast.Preorder(source) {
-			if call, ok := node.(*ast.CallExpr); ok {
-				if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-					calls[selector.Sel.Name] = true
-				}
-			}
-		}
-	}
-	return calls
 }

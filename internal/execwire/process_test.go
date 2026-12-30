@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,9 +47,10 @@ func TestProcessDuplex(t *testing.T) {
 	require.Equal(t, new(7), result.ExitCode)
 }
 
-func TestProcessCloseUnblocksOutput(t *testing.T) {
+func TestCloseUnblocksOutput(t *testing.T) {
 	started := make(chan struct{})
-	process := NewProcess(t.Context(), func() error { return nil }, func([]byte) error { return nil }, func() error { return nil }, func(stdout, stderr io.Writer) (sandbox.Result, error) {
+	var closes atomic.Int32
+	process := NewProcess(t.Context(), func() error { closes.Add(1); return nil }, func([]byte) error { return nil }, func() error { return nil }, func(stdout, stderr io.Writer) (sandbox.Result, error) {
 		close(started)
 		_, err := stdout.Write([]byte("blocked"))
 		return sandbox.Result{}, err
@@ -58,4 +60,6 @@ func TestProcessCloseUnblocksOutput(t *testing.T) {
 	result, err := process.Wait()
 	require.Error(t, err)
 	require.Nil(t, result.ExitCode)
+	require.NoError(t, process.Close())
+	require.Equal(t, int32(1), closes.Load())
 }
