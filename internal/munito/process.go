@@ -83,7 +83,7 @@ func (c *Client) OpenProcess(ctx context.Context, ref sandbox.SandboxRef, cmd sa
 		_ = client.Close()
 		return nil, sshFailure("start Munito SSH command", sandbox.ErrUnknown, sandbox.Unknown, nil)
 	}
-	p := &sshProcess{client: client, stdin: input, stdout: stdout, stderr: stderr, done: make(chan struct{})}
+	p := &sshProcess{closeClient: sync.OnceValue(client.Close), stdin: input, stdout: stdout, stderr: stderr, done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
 	go func() {
 		defer close(p.done)
@@ -148,24 +148,19 @@ func sshCommand(cmd sandbox.Command) string {
 }
 
 type sshProcess struct {
-	client         *ssh.Client
+	closeClient    func() error
 	stdin          io.WriteCloser
 	stdout, stderr io.Reader
 	done           chan struct{}
 	result         sandbox.Result
 	err            error
-	closeOnce      sync.Once
-	closeErr       error
 }
 
 func (p *sshProcess) Stdin() io.WriteCloser         { return p.stdin }
 func (p *sshProcess) Stdout() io.Reader             { return p.stdout }
 func (p *sshProcess) Stderr() io.Reader             { return p.stderr }
 func (p *sshProcess) Wait() (sandbox.Result, error) { <-p.done; return p.result, p.err }
-func (p *sshProcess) Close() error {
-	p.closeOnce.Do(func() { p.closeErr = p.client.Close() })
-	return p.closeErr
-}
+func (p *sshProcess) Close() error                  { return p.closeClient() }
 
 func sshFailure(op string, kind error, outcome sandbox.Outcome, cause error) error {
 	return &sandbox.Error{Op: op, Kind: kind, Outcome: outcome, Cause: cause}

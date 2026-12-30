@@ -14,9 +14,7 @@ type Process struct {
 	input          *processInput
 	stdout, stderr *io.PipeReader
 	done           chan struct{}
-	closeOnce      sync.Once
 	closeWire      func() error
-	closeErr       error
 	result         sandbox.Result
 	err            error
 }
@@ -26,7 +24,7 @@ func NewProcess(ctx context.Context, closeWire func() error, send func([]byte) e
 	stderr, stderrWriter := io.Pipe()
 	p := &Process{
 		input: &processInput{send: send, eof: eof}, stdout: stdout, stderr: stderr,
-		done: make(chan struct{}), closeWire: closeWire,
+		done: make(chan struct{}), closeWire: sync.OnceValue(closeWire),
 	}
 	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
 	go func() {
@@ -35,7 +33,7 @@ func NewProcess(ctx context.Context, closeWire func() error, send func([]byte) e
 		p.result, p.err = receive(stdoutWriter, stderrWriter)
 		_ = stdoutWriter.CloseWithError(p.err)
 		_ = stderrWriter.CloseWithError(p.err)
-		p.closeConnection()
+		p.closeWire()
 	}()
 	return p
 }
@@ -48,15 +46,10 @@ func (p *Process) Wait() (sandbox.Result, error) {
 	return p.result, p.err
 }
 
-func (p *Process) closeConnection() error {
-	p.closeOnce.Do(func() { p.closeErr = p.closeWire() })
-	return p.closeErr
-}
-
 func (p *Process) Close() error {
 	_ = p.stdout.Close()
 	_ = p.stderr.Close()
-	return p.closeConnection()
+	return p.closeWire()
 }
 
 type processInput struct {

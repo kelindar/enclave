@@ -46,31 +46,39 @@ func (c *Client) sessionKey(req Request, credentials resolvedCredentials) ([32]b
 	return sha256.Sum256(data), nil
 }
 
-// All cache ownership transitions run under mu; closing a process never does.
-func (c *Client) detachIdle(ref SessionRef) *liveSession {
-	session := c.idle[ref]
-	if session != nil {
+// Each stay in the cache gets its own entry. An old watcher can never
+// evict a later entry for the same live connection.
+type idleEntry struct {
+	*liveSession
+	deadline time.Time
+	detached chan struct{}
+	retiring bool // protected by Client.mu until detached
+}
+
+// Caller holds Client.mu. Process shutdown always happens outside the lock.
+func (c *Client) detachIdle(ref SessionRef) *idleEntry {
+	entry := c.idle[ref]
+	if entry != nil {
 		delete(c.idle, ref)
-		close(session.idleStop)
-		session.idleStop = nil
+		close(entry.detached)
 	}
-	return session
+	return entry
 }
 
 // A nil key discards the idle process unconditionally.
 func (c *Client) takeSession(ref SessionRef, key *[32]byte) *liveSession {
 	ref.Sandbox.Name = ""
 	c.mu.Lock()
-	session := c.detachIdle(ref)
+	entry := c.detachIdle(ref)
 	c.mu.Unlock()
 	switch {
-	case session == nil:
+	case entry == nil:
 		return nil
-	case key == nil || session.key != *key || session.retiring || !time.Now().Before(session.idleUntil) || !session.healthy():
-		session.close(true)
+	case key == nil || entry.key != *key || entry.retiring || !time.Now().Before(entry.deadline) || !entry.healthy():
+		entry.close(true)
 		return nil
 	}
-	return session
+	return entry.liveSession
 }
 
 func (c *Client) keepSession(ref SessionRef, session *liveSession, credentials resolvedCredentials) bool {
@@ -90,36 +98,31 @@ func (c *Client) keepSession(ref SessionRef, session *liveSession, credentials r
 	if c.closed || !deadline.After(time.Now()) {
 		return false
 	}
-	session.idleUntil = deadline
-	session.retiring = false
-	session.idleStop = make(chan struct{})
-	c.idle[ref] = session
-	go c.watchIdle(ref, session, session.idleStop, deadline)
+	entry := &idleEntry{liveSession: session, deadline: deadline, detached: make(chan struct{})}
+	c.idle[ref] = entry
+	go c.watchIdle(ref, entry)
 	return true
 }
 
-func (c *Client) watchIdle(ref SessionRef, session *liveSession, stop <-chan struct{}, deadline time.Time) {
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
+func (c *Client) watchIdle(ref SessionRef, entry *idleEntry) {
 	select {
-	case <-timer.C:
-	case <-session.conn.Done():
-	case <-stop:
+	case <-time.After(time.Until(entry.deadline)):
+	case <-entry.conn.Done():
+	case <-entry.detached:
 		return
 	}
 	c.mu.Lock()
-	if c.idle[ref] != session || session.idleStop != stop {
+	if c.idle[ref] != entry {
 		c.mu.Unlock()
 		return
 	}
-	// Keep a closing process discoverable until shutdown completes so a new
-	// run cannot race its final persistence flush.
-	session.retiring = true
+	// A new turn must wait for the old process to flush before reloading.
+	entry.retiring = true
 	c.mu.Unlock()
-	session.close(true)
+	entry.close(true)
 	c.mu.Lock()
-	if c.idle[ref] == session && session.idleStop == stop {
-		c.detachIdle(ref)
+	if c.idle[ref] == entry {
+		delete(c.idle, ref)
 	}
 	c.mu.Unlock()
 }
@@ -148,7 +151,7 @@ func (c *Client) prepareHeaderUpdate(active *activeRun, ref sandbox.SandboxRef, 
 			record.required = true
 		}
 	}
-	var sessions []*liveSession
+	var sessions []*idleEntry
 	for id, session := range c.idle {
 		if sameSandbox(id.Sandbox, ref) && session.retirement.headers != key {
 			sessions = append(sessions, c.detachIdle(id))
@@ -183,7 +186,7 @@ func (c *Client) checkRetirements(ref sandbox.SandboxRef) error {
 
 func (c *Client) discardSandbox(ref sandbox.SandboxRef) {
 	c.mu.Lock()
-	var sessions []*liveSession
+	var sessions []*idleEntry
 	for key := range c.idle {
 		if sameSandbox(key.Sandbox, ref) {
 			sessions = append(sessions, c.detachIdle(key))
@@ -193,7 +196,7 @@ func (c *Client) discardSandbox(ref sandbox.SandboxRef) {
 	_ = closeSessions(sessions, false)
 }
 
-func closeSessions(sessions []*liveSession, graceful bool) error {
+func closeSessions(sessions []*idleEntry, graceful bool) error {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -221,7 +224,7 @@ func closeSessions(sessions []*liveSession, graceful bool) error {
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.closed = true
-	sessions := make([]*liveSession, 0, len(c.idle))
+	sessions := make([]*idleEntry, 0, len(c.idle))
 	for ref := range c.idle {
 		sessions = append(sessions, c.detachIdle(ref))
 	}

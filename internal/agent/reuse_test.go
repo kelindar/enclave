@@ -24,7 +24,7 @@ func reusableClient(t *testing.T, provider Provider, timeout time.Duration) *Cli
 	return client
 }
 
-func idleSession(t *testing.T, c *Client, ref SessionRef) *liveSession {
+func idleSession(t *testing.T, c *Client, ref SessionRef) *idleEntry {
 	t.Helper()
 	c.mu.Lock()
 	session := c.idle[ref]
@@ -115,6 +115,28 @@ func TestIdleRetirement(t *testing.T) {
 	}
 }
 
+func TestStaleWatcher(t *testing.T) {
+	client := reusableClient(t, &fixtureProvider{}, time.Minute)
+	req := Text("first")
+	result, err := client.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	first := idleSession(t, client, result.Session)
+	require.NotNil(t, first)
+	req.Session = &result.Session
+	_, err = client.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	next := idleSession(t, client, result.Session)
+	require.NotNil(t, next)
+	require.NotSame(t, first, next)
+	require.Same(t, first.liveSession, next.liveSession)
+
+	// Simulate an earlier timer waking up after the same worker was cached again.
+	stale := &idleEntry{liveSession: first.liveSession, deadline: time.Now()}
+	client.watchIdle(result.Session, stale)
+	require.Same(t, next, idleSession(t, client, result.Session))
+	require.True(t, next.healthy())
+}
+
 func TestFailedTurnEviction(t *testing.T) {
 	p := &fixtureProvider{disconnect: true}
 	client := reusableClient(t, p, time.Minute)
@@ -135,7 +157,7 @@ func TestRetireBeforeExpiry(t *testing.T) {
 	require.NoError(t, err)
 	cached := idleSession(t, client, result.Session)
 	require.NotNil(t, cached)
-	require.False(t, cached.idleUntil.After(expires))
+	require.False(t, cached.deadline.After(expires))
 	select {
 	case <-cached.conn.Done():
 	case <-time.After(3 * time.Second):
@@ -246,7 +268,7 @@ func TestSharedSandboxRotation(t *testing.T) {
 	require.NotNil(t, oldFirst)
 	require.NotNil(t, oldSecond)
 	p.beforeUpdate = func() {
-		for _, old := range []*liveSession{oldFirst, oldSecond} {
+		for _, old := range []*idleEntry{oldFirst, oldSecond} {
 			select {
 			case <-old.conn.Done():
 			case <-time.After(time.Second):

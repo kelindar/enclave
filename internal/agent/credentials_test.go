@@ -63,7 +63,7 @@ func TestImmutableContinuation(t *testing.T) {
 	require.Equal(t, int32(1), p.opened.Load())
 	warm := idleSession(t, c, first.Session)
 	require.NotNil(t, warm)
-	require.Equal(t, expiry.Add(-time.Minute), warm.idleUntil)
+	require.Equal(t, expiry.Add(-time.Minute), warm.deadline)
 	req.Outbound = externalHeaders("replacement")
 	got, err := c.Run(t.Context(), req, nil)
 	require.ErrorIs(t, err, ErrRecreationRequired)

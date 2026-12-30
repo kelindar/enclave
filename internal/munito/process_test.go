@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func TestSSHCommandPreservesArguments(t *testing.T) {
+func TestSSHArguments(t *testing.T) {
 	value := "a 'quote'\n;$(echo unintended) * $HOME"
 	command := sshCommand(sandbox.Command{Argv: []string{"printf", "%s", value}, Dir: "/tmp", Env: map[string]string{"A": "quote';"}})
 	output, err := exec.Command("sh", "-c", command).Output()

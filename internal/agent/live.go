@@ -45,10 +45,6 @@ type liveSession struct {
 	retireErr     error // checked separately from local close errors before credential replacement
 	closeOnce     sync.Once
 	closeErr      error
-	// Idle fields are protected by Client.mu while stored in the cache.
-	idleStop  chan struct{}
-	idleUntil time.Time
-	retiring  bool
 }
 
 func (s *liveSession) validate(req Request, mcp []acp.McpServer, requireWorker bool) error {
@@ -136,11 +132,9 @@ func finishProcess(s *liveSession, graceful bool) (retireErr, closeErr error) {
 		return retireErr, closeErr
 	}
 	go func() { _ = process.Stdin().Close() }()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	select {
 	case retireErr = <-exited:
-	case <-timer.C:
+	case <-time.After(2 * time.Second):
 		retireErr = failure("wait for ACP process exit", sandbox.ErrUnknown, sandbox.Unknown, context.DeadlineExceeded)
 	}
 	return retireErr, process.Close()

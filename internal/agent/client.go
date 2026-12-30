@@ -143,7 +143,7 @@ type Client struct {
 	config    Config
 	mu        sync.Mutex
 	active    map[*activeRun]struct{}
-	idle      map[SessionRef]*liveSession
+	idle      map[SessionRef]*idleEntry
 	processes map[*processRetirement]struct{} // nil unless the provider can replace headers
 	closed    bool
 }
@@ -163,7 +163,7 @@ func New(provider Provider, config Config) (*Client, error) {
 	if provider == nil || config.Launch.Start == nil || !path.IsAbs(config.Cwd) || config.MinimumTokenValidity < 0 || config.ProcessIdleTimeout < 0 {
 		return nil, sandbox.Invalid("configure ACP client")
 	}
-	c := &Client{provider: provider, config: config, active: make(map[*activeRun]struct{}), idle: make(map[SessionRef]*liveSession)}
+	c := &Client{provider: provider, config: config, active: make(map[*activeRun]struct{}), idle: make(map[SessionRef]*idleEntry)}
 	if _, ok := provider.(sandbox.HeaderUpdater); ok {
 		c.processes = make(map[*processRetirement]struct{})
 	}
@@ -532,32 +532,28 @@ func (c *Client) recoverSandbox(ctx context.Context, ref sandbox.SandboxRef) (bo
 
 func prompt(ctx context.Context, conn *acp.ClientSideConnection, process sandbox.Process, request acp.PromptRequest) (acp.PromptResponse, error) {
 	promptCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	defer stop()
-	finished := make(chan struct{})
+	// Only a cancelled turn needs a second goroutine. Keep the prompt alive
+	// until the worker can acknowledge cancellation.
 	joined := make(chan struct{})
-	defer func() { close(finished); <-joined }()
-	go func() {
+	stopCancel := context.AfterFunc(ctx, func() {
 		defer close(joined)
-		select {
-		case <-ctx.Done():
-		case <-finished:
-			return
-		}
-		cancelRequest, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// ACP writes can block independently of their context. Closing the process
-		// at the deadline releases both the prompt and cancellation writes.
-		abort := context.AfterFunc(cancelRequest, func() {
+		// A blocked ACP write can outlive its context. Close the transport
+		// at the deadline to release both the prompt and cancellation writes.
+		abort := context.AfterFunc(cancelCtx, func() {
 			stop()
 			_ = process.Close()
 		})
 		defer abort()
-		_ = conn.Cancel(cancelRequest, acp.CancelNotification{SessionId: request.SessionId})
-		select {
-		case <-finished:
-		case <-cancelRequest.Done():
-			stop()
-			_ = process.Close()
+		_ = conn.Cancel(cancelCtx, acp.CancelNotification{SessionId: request.SessionId})
+		<-promptCtx.Done()
+	})
+	defer func() {
+		stopped := stopCancel()
+		stop()
+		if !stopped {
+			<-joined
 		}
 	}()
 	return conn.Prompt(promptCtx, request)
