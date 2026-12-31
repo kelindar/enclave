@@ -1,0 +1,72 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Require 95% statement coverage across the workspace
+        run: .github/coverage.sh
+      - name: Convert Go coverage to LCOV
+        if: always() && hashFiles('coverage/go') != ''
+        run: |
+          go install github.com/jandelgado/gcov2lcov@v1.1.1
+          gcov2lcov -infile=coverage/go -outfile=coverage/go.lcov
+          grep -q '^DA:' coverage/go.lcov
+      - name: Require 95% coverage on new code
+        if: always() && github.event_name == 'pull_request'
+        uses: Affanmir/diff-cover-action@v2
+        with:
+          coverage-files: coverage/go.lcov
+          compare-branch: origin/${{ github.base_ref }}
+          fail-under: '95'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: error
+
+  mcdc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Measure masking MC/DC across modules
+        run: |
+          go install github.com/shrydev2020/gomcdc/v2@v2.1.1
+          .github/mcdc.sh
+          jq -r '.summary.mcdcMasking | "Masking MC/DC covers \(.covered) of \(.total) conditions (\(.percentage)%)"' coverage/mcdc.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Require 100% masking MC/DC on multi-condition decisions
+        run: |
+          jq -e '
+            [.packages[].files[].functions[].decisions[]
+              | select((.conditions | length) > 1)
+              | .summary.mcdcMasking]
+            | length > 0 and all(.total > 0 and .covered == .total)
+          ' coverage/mcdc.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mcdc
+          path: coverage/mcdc.json
+          if-no-files-found: error

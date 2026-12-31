@@ -10,16 +10,15 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSession(t *testing.T) {
 	p := &fixtureProvider{load: true}
 	client := reusableClient(t, p, 0)
-	s := client.NewSession(fixtureRef)
+	s := client.NewSession(SessionRef{Sandbox: fixtureRef})
 	ctx := t.Context()
-	_, err := client.OpenSession(s.Ref())
-	require.ErrorIs(t, err, sandbox.ErrInvalid)
 	first, err := s.Run(ctx, Text("first"), func(e Event) error {
 		if e.Type == SessionReady {
 			require.Equal(t, *e.Session, s.Ref())
@@ -33,8 +32,7 @@ func TestSession(t *testing.T) {
 	next, err := s.Run(ctx, Text("next"), nil)
 	require.NoError(t, err)
 	require.Equal(t, first.Session, next.Session)
-	reopened, err := client.OpenSession(s.Ref())
-	require.NoError(t, err)
+	reopened := client.NewSession(s.Ref())
 	_, err = reopened.Run(ctx, Text("again"), nil)
 	require.NoError(t, err)
 	_, err = s.Run(ctx, Request{Sandbox: &fixtureRef}, nil)
@@ -48,7 +46,7 @@ func TestSessionHistory(t *testing.T) {
 	p := newEinoFixtureProvider(true)
 	client := reusableClient(t, p, time.Minute)
 	client.config.Launch.Eino = true
-	s := client.NewSession(fixtureRef)
+	s := client.NewSession(SessionRef{Sandbox: fixtureRef})
 	for _, history := range []string{"original", "edited"} {
 		t.Run(history, func(t *testing.T) {
 			req := Text("continue")
@@ -66,7 +64,7 @@ func TestSessionHistory(t *testing.T) {
 
 func TestSessionPersistence(t *testing.T) {
 	p := &fixtureProvider{}
-	s := reusableClient(t, p, 0).NewSession(fixtureRef)
+	s := reusableClient(t, p, 0).NewSession(SessionRef{Sandbox: fixtureRef})
 	_, err := s.Run(t.Context(), Text("first"), func(e Event) error {
 		if e.Type == SessionReady {
 			return errors.New("storage unavailable")
@@ -86,7 +84,7 @@ func TestTextHistory(t *testing.T) {
 	}
 	client := reusableClient(t, p, time.Minute)
 	client.config.Launch.Eino = true
-	s := client.NewSession(fixtureRef)
+	s := client.NewSession(SessionRef{Sandbox: fixtureRef})
 	first, err := s.Run(t.Context(), Text("first"), nil)
 	require.NoError(t, err)
 	<-p.prompt
@@ -123,7 +121,7 @@ func TestEditedContinuation(t *testing.T) {
 		req.TurnID = id
 		req.History = []Message{
 			{Role: "user", Parts: []einowire.Part{{Type: "text", Text: id}, {Type: "image_url", Image: &einowire.Media{URL: &url}}}},
-			{Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "call-" + id, Type: "function", Name: "lookup", Arguments: "{}"}}},
+			{Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "call-" + id, Type: "function", Name: lookupTool, Arguments: "{}"}}},
 			{Role: "tool", ToolCallID: "call-" + id, Content: "edited-" + id},
 			textMessage("assistant", "approved-"+id),
 		}
@@ -245,4 +243,45 @@ func TestConcurrentSessions(t *testing.T) {
 	_, err = c.Run(ctx, first, nil)
 	require.NoError(t, err)
 	require.Equal(t, first.History, einoPrompt(t, <-p.prompt).History)
+}
+
+func TestSessionTargets(t *testing.T) {
+	c := reusableClient(t, new(fixtureProvider), 0)
+	s := c.NewSession(SessionRef{Sandbox: fixtureRef})
+	for name, req := range map[string]Request{
+		"create":           {Create: sandbox.CreateOptions{RequestID: "another"}},
+		"existing session": {Session: &SessionRef{Sandbox: fixtureRef, SessionID: nativeSession}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := s.Run(t.Context(), req, nil)
+			assert.ErrorIs(t, err, sandbox.ErrInvalid)
+		})
+	}
+}
+
+func TestIncompleteHistory(t *testing.T) {
+	for name, reason := range map[string]acp.StopReason{
+		"interrupted":     acp.StopReasonCancelled,
+		"unresolved call": acp.StopReasonEndTurn,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newEinoFixtureProvider(true)
+			msg := Message{Role: einowire.Assistant, ToolCalls: []einowire.ToolCall{{ID: "pending", Name: lookupTool}}}
+			meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Result[Message]{Messages: []Message{msg}}})
+			require.NoError(t, err)
+			p.responses = map[string]fixtureReply{"session/prompt": {Result: acp.PromptResponse{StopReason: reason, Meta: meta}}}
+			client := reusableClient(t, p, time.Minute)
+			client.config.Launch.Eino = true
+			session := client.NewSession(SessionRef{Sandbox: fixtureRef})
+			result, err := session.Run(t.Context(), Text("hi"), nil)
+			if reason == acp.StopReasonCancelled {
+				assert.NoError(t, err)
+				assert.Nil(t, idleSession(t, client, result.Session))
+			} else {
+				assert.ErrorContains(t, err, "unresolved")
+			}
+			assert.Equal(t, reason, result.StopReason)
+			assert.Empty(t, session.history)
+		})
+	}
 }

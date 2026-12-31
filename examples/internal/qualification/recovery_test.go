@@ -29,7 +29,7 @@ func (p *recoveryProvider) Create(context.Context, sandbox.CreateOptions) (sandb
 	return sandbox.SandboxRef{}, &sandbox.Error{Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown}
 }
 func (p *recoveryProvider) ResolveName(_ context.Context, name string) (sandbox.SandboxRef, error) {
-	if p.missing || name != p.ref.Name {
+	if p.missing || name == "" {
 		return sandbox.SandboxRef{}, sandbox.ErrNotFound
 	}
 	return p.ref, nil
@@ -192,4 +192,63 @@ func TestLostSnapshotResponse(t *testing.T) {
 	require.Empty(t, s.Session.SessionID)
 	require.Error(t, fresh.Delete(t.Context(), s.Session.Sandbox))
 	require.Equal(t, s.Session, read().Session)
+}
+
+type headerProvider struct{ agent.Provider }
+
+func (headerProvider) CreateWithHeaders(ctx context.Context, _ sandbox.CreateOptions, _ map[string]map[string]string) (sandbox.SandboxRef, error) {
+	return sandbox.SandboxRef{ID: "created"}, ctx.Err()
+}
+func TestJournalOutcomes(t *testing.T) {
+	opts := sandbox.CreateOptions{RequestID: "request"}
+	headers := map[string]map[string]string{"example.org": {"Foo": "bar"}}
+	for _, outcome := range []sandbox.Outcome{sandbox.Confirmed, sandbox.NotDispatched, sandbox.Rejected, sandbox.Unknown, ""} {
+		t.Run(string(outcome), func(t *testing.T) {
+			var s savedState
+			create := s.trackCreation("", fixtureSprites, nil, func(context.Context, sandbox.CreateOptions, map[string]map[string]string) (sandbox.SandboxRef, error) {
+				ref := sandbox.SandboxRef{ID: "created"}
+				if outcome == "" {
+					return ref, io.ErrUnexpectedEOF
+				}
+				return ref, &sandbox.Error{Outcome: outcome, Kind: sandbox.ErrTemporary}
+			})
+			_, err := create(t.Context(), opts, nil)
+			require.Error(t, err)
+			require.Equal(t, outcome == sandbox.Confirmed, s.Session.Sandbox.ID != "")
+			require.Equal(t, outcome == sandbox.Unknown || outcome == "", s.Pending != nil)
+		})
+	}
+	var s savedState
+	_, err := s.trackCreation("", fixtureSprites, nil, nil)(t.Context(), opts, headers)
+	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	require.Nil(t, s.Pending)
+	_, err = s.trackCreation("", fixtureSprites, headerProvider{}, nil)(t.Context(), opts, headers)
+	require.NoError(t, err)
+	require.Equal(t, "created", s.Session.Sandbox.ID)
+}
+
+func TestJournalGuards(t *testing.T) {
+	for _, s := range []savedState{{}, {Pending: &pendingCreation{}}, {Session: agent.SessionRef{Sandbox: sandbox.SandboxRef{ID: "saved"}}}} {
+		opts := sandbox.CreateOptions{}
+		if s.Pending != nil || s.Session.Sandbox.ID != "" {
+			opts.RequestID = "new"
+		}
+		_, err := s.trackCreation("", fixtureSprites, nil, nil)(t.Context(), opts, nil)
+		require.ErrorContains(t, err, "fresh recovery")
+	}
+	for _, name := range []string{fixtureSprites, "munito"} {
+		s := savedState{Pending: &pendingCreation{Provider: name}}
+		require.ErrorContains(t, s.recoverCreation(t.Context(), name, nil, ""), "check pending")
+		s.Pending.RequestID = "request"
+		require.ErrorIs(t, s.recoverCreation(t.Context(), name, nil, ""), sandbox.ErrUnsupported)
+		s.Session.Sandbox.ID = savedID
+		require.ErrorContains(t, s.recoverCreation(t.Context(), name, nil, ""), "check pending")
+	}
+}
+
+func TestStaleCreation(t *testing.T) {
+	s := savedState{Pending: &pendingCreation{fixtureSprites, "original"}}
+	p := &recoveryProvider{ref: sandbox.SandboxRef{Provider: fixtureSprites, ID: "another", Name: "replacement"}}
+	require.ErrorIs(t, s.recoverCreation(t.Context(), fixtureSprites, p, ""), sandbox.ErrStale)
+	require.NotNil(t, s.Pending)
 }

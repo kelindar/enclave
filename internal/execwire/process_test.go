@@ -63,3 +63,24 @@ func TestCloseUnblocksOutput(t *testing.T) {
 	require.NoError(t, process.Close())
 	require.Equal(t, int32(1), closes.Load())
 }
+
+func TestProcessCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	closed := make(chan struct{})
+	p := NewProcess(ctx, func() error { close(closed); return nil }, nil, func() error { return nil }, func(io.Writer, io.Writer) (sandbox.Result, error) {
+		<-closed
+		return sandbox.Result{}, ctx.Err()
+	})
+	require.NoError(t, p.Stdin().Close())
+	require.NoError(t, p.Stdin().Close())
+	_, err := p.Stdin().Write([]byte("late"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	cancel()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel did not close transport")
+	}
+	_, err = p.Wait()
+	require.ErrorIs(t, err, context.Canceled)
+}

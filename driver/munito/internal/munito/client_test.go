@@ -11,6 +11,7 @@ import (
 
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -203,4 +204,152 @@ func TestLiveProcess(t *testing.T) {
 	conformance.CleanupSandbox(t, client, ref)
 	require.NoError(t, err)
 	conformance.Process(t, client, ref)
+}
+
+var fixtureRef = sandboxRef("demo")
+
+func TestCreateValidation(t *testing.T) {
+	_, err := New(Config{Endpoint: "https://name@host/"})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	gpu := &GPUOptions{Type: GPUTypeL4, Count: 1}
+	for name, opts := range map[string]CreateOptions{
+		"request": {RequestID: " "}, "cpu": {VCPUs: -1}, "memory": {MemoryMiB: -1}, "disk": {DiskGiB: -1}, "lifetime": {TimeoutSeconds: -1},
+		"gpu model": {GPU: &GPUOptions{Count: 1}}, "gpu count": {GPU: &GPUOptions{Type: GPUTypeL4}},
+		"template": {GPU: gpu, Template: "custom"}, "persistent": {GPU: gpu, Persistent: new(true)}, "network": {GPU: gpu, Networks: []string{"private"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := sandbox.ErrInvalid
+			if opts.GPU == gpu {
+				want = sandbox.ErrUnsupported
+			}
+			_, err := testRoutes(t).CreateWithOptions(t.Context(), opts)
+			assert.ErrorIs(t, err, want)
+		})
+	}
+	_, err = (CreateOptions{GPU: gpu, Template: "base", Internet: new(false), Persistent: new(false)}).request()
+	assert.NoError(t, err)
+	c := testRoutes(t, conformance.Exchange{Request: "POST /sandboxes", Response: "{}"})
+	_, err = c.Create(t.Context(), sandbox.CreateOptions{})
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+}
+
+func TestExecFailures(t *testing.T) {
+	const request = "POST /sandboxes/demo/exec"
+	cmd := sandbox.Command{Argv: []string{"ls"}}
+	for name, tc := range map[string]struct{ frame, cause string }{
+		"lost exit":    {`{"type":"stdout","base64":"YQ=="}`, "stream ended"},
+		"missing code": {`{"type":"exit"}`, "no exit_code"},
+		"corrupt":      {`{"type":"stdout","data":42}`, "event data"},
+		"unknown":      {`{"type":"skip"}`, "unknown event"},
+		"simple":       {`{"type":"error"}`, "command error"},
+		"structured":   {`{"type":"error","error":{"detail":"failed"}}`, "failed"},
+		"flat":         {`{"type":"error","error":"bad argv"}`, "bad argv"},
+		"malformed":    {"{", "unexpected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testRoutes(t, conformance.Exchange{Request: request, Response: tc.frame})
+			result, err := c.Exec(t.Context(), fixtureRef, cmd)
+			assert.Nil(t, result.ExitCode)
+			require.ErrorIs(t, err, sandbox.ErrUnknown)
+			var failure *sandbox.Error
+			require.ErrorAs(t, err, &failure)
+			assert.ErrorContains(t, failure.Cause, tc.cause)
+			if name == "lost exit" {
+				assert.Equal(t, "a", string(result.Stdout))
+			}
+		})
+	}
+	c := testRoutes(t, conformance.Exchange{Request: request, Response: `{"type":"stdout","data":"x"}`})
+	r, w := io.Pipe()
+	require.NoError(t, r.Close())
+	_, err := c.ExecStream(t.Context(), fixtureRef, cmd, w, nil)
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.NoError(t, w.Close())
+}
+
+func TestCommandOutput(t *testing.T) {
+	for name, body := range map[string]string{
+		"invalid command": "1", "stdout": `{"stdout":1}`, "stderr": `{"stderr":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cmd BackgroundCommand
+			assert.Error(t, cmd.UnmarshalJSON([]byte(body)))
+		})
+	}
+	c := testRoutes(t,
+		conformance.Exchange{Request: "POST /sandboxes/demo/commands", Response: "{}"},
+		conformance.Exchange{Request: "GET /sandboxes/demo/commands", Response: `[{"id":"1"}]`},
+		conformance.Exchange{Request: "GET /sandboxes/demo/commands/1", Response: `{"stdout":[0,255],"stderr":null,"truncated":true}`})
+	ctx := t.Context()
+	_, err := c.StartCommand(ctx, fixtureRef, sandbox.Command{})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	_, err = c.StartCommand(ctx, fixtureRef, sandbox.Command{Argv: []string{"ls"}})
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+	list, err := c.ListCommands(ctx, fixtureRef)
+	require.NoError(t, err)
+	require.Equal(t, []BackgroundCommand{{ID: "1"}}, list)
+	out, err := c.GetCommand(ctx, sandbox.CommandRef{Sandbox: fixtureRef, ID: list[0].ID}, 0, 0)
+	require.NoError(t, err)
+	assert.Equal(t, BackgroundCommand{Stdout: []byte{0, 255}, StdoutTruncated: true, StderrTruncated: true}, out)
+}
+
+func TestLifecycle(t *testing.T) {
+	ctx := t.Context()
+	c := testRoutes(t,
+		conformance.Exchange{Request: "POST /sandboxes/demo/resume", Response: "{}"},
+		conformance.Exchange{Request: "POST /sandboxes/demo/timeout", JSON: `{"timeout":10}`, Response: "{}"})
+	assert.NoError(t, c.ResumeSandbox(ctx, fixtureRef))
+	updated, err := c.SetTimeout(ctx, fixtureRef, 10)
+	require.NoError(t, err)
+	assert.Equal(t, fixtureRef, updated)
+	_, err = c.SetTimeout(ctx, fixtureRef, -1)
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	_, err = c.Fork(ctx, fixtureRef, ForkOptions{Count: -1})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+
+	for name, tc := range map[string]struct {
+		body string
+		want error
+	}{
+		"array":           {`[{"id":"child"}]`, nil},
+		"alternate field": {`{"sandboxes":[{"id":"child"}]}`, nil},
+		"wrong shape":     {"1", sandbox.ErrUnknown},
+		"missing id":      {`[{}]`, sandbox.ErrUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testRoutes(t, conformance.Exchange{Request: "POST /sandboxes/demo/fork", Response: tc.body})
+			children, err := c.Fork(t.Context(), fixtureRef, ForkOptions{})
+			assert.ErrorIs(t, err, tc.want)
+			if tc.want == nil {
+				assert.Equal(t, []sandbox.SandboxRef{sandboxRef("child")}, children)
+			}
+		})
+	}
+}
+
+func TestRequestFailures(t *testing.T) {
+	const request = "GET /sandboxes/demo"
+	for name, tc := range map[string]struct {
+		status    int
+		body      string
+		err, want error
+	}{
+		"invalid":     {422, "invalid", nil, sandbox.ErrInvalid},
+		"unavailable": {503, "{}", nil, sandbox.ErrTemporary},
+		"conflict":    {409, "{}", nil, sandbox.ErrConflict},
+		"state":       {409, `{"code":"sandbox_paused"}`, nil, sandbox.ErrState},
+		"cancelled":   {0, "", context.Canceled, sandbox.ErrUnknown},
+		"deadline":    {0, "", context.DeadlineExceeded, sandbox.ErrUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testRoutes(t, conformance.Exchange{Request: request, Status: tc.status, Response: tc.body, Err: tc.err})
+			_, err := c.Status(t.Context(), fixtureRef)
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := testRoutes(t).Status(ctx, fixtureRef)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, sandbox.ErrUnknown)
 }

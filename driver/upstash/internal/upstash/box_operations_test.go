@@ -648,3 +648,80 @@ func Example_upstash_previews() {
 	_ = demo.ValueOrExit(c.ListPreviews(ctx, ref))
 	demo.ExitOnError(c.DeletePreview(ctx, ref, 8080))
 }
+
+func TestBoxList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		response string
+		kind     error
+	}{
+		"running":      {`[{"id":"box_1","name":"worker","status":"running"}]`, nil},
+		"no identity":  {`[{"id":"ok"},{}]`, sandbox.ErrTemporary},
+		"invalid body": {"{", sandbox.ErrTemporary},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := boxRoutes(t, conformance.Exchange{Request: "GET /v2/box?label=test", Response: tc.response})
+			boxes, err := c.ListBoxes(t.Context(), "test")
+			assert.ErrorIs(t, err, tc.kind)
+			if tc.kind != nil {
+				assert.Nil(t, boxes)
+				return
+			}
+			assert.Equal(t, []BoxInfo{{Ref: ref(), Status: sandbox.Status{State: sandbox.Running, Native: "running"}}}, boxes)
+		})
+	}
+	c := boxRoutes(t, conformance.Exchange{Request: "GET /v2/box/chat", Response: `{"name":"other"}`})
+	_, err := c.ResolveName(t.Context(), "chat")
+	assert.ErrorIs(t, err, sandbox.ErrStale)
+	for _, bad := range []string{" ", "../bad"} {
+		_, err = c.ResolveName(t.Context(), bad)
+		assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	}
+}
+
+func TestBoxFiles(t *testing.T) {
+	const folder = "/workspace/home/tmp"
+	ctx := t.Context()
+	c := boxRoutes(t,
+		conformance.Exchange{Request: "POST /v2/box/box_1/files/mkdir", JSON: `{"path":"/workspace/home/tmp","parents":true}`},
+		conformance.Exchange{Request: "GET /v2/box/box_1/files/list", Response: `{"files":[]}`},
+		conformance.Exchange{Request: "GET /v2/box/box_1/files/list?folder=%2Fworkspace%2Fhome%2Ftmp", Response: `{"files":[{"name":"test","size":2}]}`},
+		conformance.Exchange{Request: "GET /v2/box/box_1/files/stat?follow=true&path=%2Ftmp%2Ftest", Response: `{"type":"file","size":2}`},
+		conformance.Exchange{Request: "POST /v2/box/box_1/files/rename", JSON: `{"from":"/tmp/test","to":"/tmp/out"}`},
+		conformance.Exchange{Request: "POST /v2/box/box_1/files/remove", JSON: `{"path":"/workspace/home/tmp","recursive":true}`})
+	require.NoError(t, c.Mkdir(ctx, ref(), "tmp", true))
+	files, err := c.ListFiles(ctx, ref(), "")
+	require.NoError(t, err)
+	assert.Empty(t, files)
+	files, err = c.ListFiles(ctx, ref(), "tmp")
+	require.NoError(t, err)
+	assert.Equal(t, []FileEntry{{Name: "test", Size: 2}}, files)
+	info, err := c.StatFile(ctx, ref(), "/tmp/test", true)
+	require.NoError(t, err)
+	assert.Equal(t, FileStat{Type: "file", Size: 2}, info)
+	assert.NoError(t, c.RenameFile(ctx, ref(), "/tmp/test", "/tmp/out"))
+	assert.NoError(t, c.RemoveFile(ctx, ref(), folder, true))
+	_, err = c.ListFiles(ctx, ref(), "bad\x00")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+}
+
+func TestBoxPolicy(t *testing.T) {
+	const host = "example.com"
+	const deny = "deny-all"
+	ctx := t.Context()
+	c := boxRoutes(t,
+		conformance.Exchange{Request: "POST /v2/box/box_1/pause"},
+		conformance.Exchange{Request: "PUT /v2/box/box_1/config/network-policy", JSON: `{"mode":"custom","allowed_domains":["example.com"],"allowed_cidrs":null,"denied_cidrs":null}`},
+		conformance.Exchange{Request: "POST /v2/box/box_1/resume"})
+	require.NoError(t, c.Pause(ctx, ref()))
+	assert.NoError(t, c.UpdateNetworkPolicy(ctx, ref(), NetworkPolicy{Mode: "custom", AllowedDomains: []string{host}}))
+	assert.NoError(t, c.ResumeSandbox(ctx, ref()))
+	for name, policy := range map[string]NetworkPolicy{
+		"invalid mode": {Mode: "unknown"},
+		"domain":       {Mode: deny, AllowedDomains: []string{host}},
+		"range":        {Mode: deny, AllowedCIDRs: []string{"10.0.0.0/8"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, c.UpdateNetworkPolicy(t.Context(), ref(), policy), sandbox.ErrInvalid)
+		})
+	}
+}

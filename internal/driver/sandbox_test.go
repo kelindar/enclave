@@ -3,11 +3,12 @@ package sandbox_test
 import (
 	"bytes"
 	"encoding/json"
+	"testing"
+
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/execwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestReference(t *testing.T) {
@@ -38,4 +39,17 @@ func TestCapture(t *testing.T) {
 	assert.Equal(t, 8, n)
 	assert.True(t, capture.Truncated())
 	assert.Equal(t, chunk, capture.Bytes())
+}
+
+func TestValidateCommand(t *testing.T) {
+	for name, cmd := range map[string]sandbox.Command{
+		"missing": {}, "empty": {Argv: []string{""}}, "argument": {Argv: []string{"echo", "a\x00b"}}, "directory": {Argv: []string{"ls"}, Dir: "\x00"},
+		"empty key": {Argv: []string{"env"}, Env: map[string]string{"": "x"}},
+		"bad key":   {Argv: []string{"env"}, Env: map[string]string{"k=": "x"}},
+		"bad value": {Argv: []string{"env"}, Env: map[string]string{"k": "x\x00"}},
+	} {
+		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, sandbox.ValidateCommand(cmd), sandbox.ErrInvalid) })
+	}
+	assert.NoError(t, sandbox.ValidateCommand(sandbox.Command{Argv: []string{"env", ""}, Env: map[string]string{"k": "a=b"}}))
+	assert.ErrorIs(t, sandbox.ValidateRef(sandbox.SandboxRef{Provider: "test", ID: " "}, "test"), sandbox.ErrInvalid)
 }

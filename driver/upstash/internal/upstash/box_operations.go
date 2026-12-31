@@ -71,11 +71,14 @@ type FileStat struct {
 }
 
 func (c *Client) ListFiles(ctx context.Context, ref sandbox.SandboxRef, folder string) ([]FileEntry, error) {
-	target := boxRoute(ref).Append("/files/list")
+	query := url.Values{}
+	var validation error
 	if folder != "" {
-		resolved, err := resolvePath(folder)
-		target = boxRoute(ref, err).Append("/files/list").WithQuery(url.Values{"folder": {resolved}})
+		var resolved string
+		resolved, validation = resolvePath(folder)
+		query.Set("folder", resolved)
 	}
+	target := boxRoute(ref, validation).Append("/files/list").WithQuery(query)
 	response, err := boxValue[struct {
 		Files []FileEntry `json:"files"`
 	}](c, ctx, http.MethodGet, target, nil)

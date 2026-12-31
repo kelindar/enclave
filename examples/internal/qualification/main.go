@@ -21,92 +21,133 @@ import (
 	"github.com/kelindar/enclave/internal/qualification/demo"
 )
 
-func main() { demo.ExitOnError(run()) }
+type options struct {
+	providerName, cwd, file   string
+	idle, cancelAfter         time.Duration
+	remove, deleteAfter, chat bool
+	prompts                   []string
+}
 
-func run() error {
-	chat := flag.Bool("chat", false, "talk to one sandbox until /exit or EOF")
-	providerName := flag.String("provider", "sprites", "sandbox provider")
-	cwd := flag.String("cwd", "/tmp", "absolute remote working directory")
-	file := flag.String("session-file", "", "optional file to save and resume a conversation")
-	remove := flag.Bool("delete", false, "delete the saved sandbox")
-	idle := flag.Duration("idle-timeout", 2*time.Minute, "retain healthy ACP processes between prompts; zero disables reuse")
-	cancelAfter := flag.Duration("cancel-after", 0, "cancel the last turn after session readiness")
-	deleteAfter := flag.Bool("delete-after", false, "delete the sandbox after successful turns")
-	flag.Parse()
-	if *chat && (*remove || *cancelAfter != 0 || flag.NArg() != 0) {
+func main() { demo.ExitOnError(run(flag.CommandLine, os.Args[1:])) }
+
+func run(fs *flag.FlagSet, args []string) error {
+	var o options
+	fs.BoolVar(&o.chat, "chat", false, "talk to one sandbox until /exit or EOF")
+	fs.StringVar(&o.providerName, "provider", "sprites", "sandbox provider")
+	fs.StringVar(&o.cwd, "cwd", "/tmp", "absolute remote working directory")
+	fs.StringVar(&o.file, "session-file", "", "optional file to save and resume a conversation")
+	fs.BoolVar(&o.remove, "delete", false, "delete the saved sandbox")
+	fs.DurationVar(&o.idle, "idle-timeout", 2*time.Minute, "retain healthy ACP processes between prompts; zero disables reuse")
+	fs.DurationVar(&o.cancelAfter, "cancel-after", 0, "cancel the last turn after session readiness")
+	fs.BoolVar(&o.deleteAfter, "delete-after", false, "delete the sandbox after successful turns")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	o.prompts = fs.Args()
+	if o.chat && (o.remove || o.cancelAfter != 0 || len(o.prompts) != 0) {
 		return errors.New("use -chat without prompt arguments, -delete or -cancel-after")
 	}
-	if !*chat && !*remove && flag.NArg() == 0 {
+	if !o.chat && !o.remove && len(o.prompts) == 0 {
 		return errors.New("use -chat, supply prompt arguments, or use -delete")
 	}
 	env, err := demo.LoadEnv()
 	if err != nil {
 		return err
 	}
-	provider, provision, err := providerClient(*providerName, env)
+	return o.run(env)
+}
+
+func (o options) load(state *savedState) error {
+	if o.file == "" {
+		if o.remove {
+			return errors.New("-delete requires -session-file")
+		}
+		return nil
+	}
+	data, err := os.ReadFile(o.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return loadState(data, state)
+}
+
+func (o options) run(env demo.Env) (err error) {
+	provider, provision, err := providerClient(o.providerName, env)
 	if err != nil {
 		return err
 	}
 	var state savedState
-	if *file != "" {
-		data, err := os.ReadFile(*file)
-		if err == nil {
-			if err := loadState(data, &state); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	} else if *remove {
-		return errors.New("-delete requires -session-file")
+	if err := o.load(&state); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if !*chat {
+	if !o.chat {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 	}
 	if state.Pending != nil {
-		if err := state.recoverCreation(ctx, *providerName, provider, *file); err != nil {
+		if err := state.recoverCreation(ctx, o.providerName, provider, o.file); err != nil {
 			return err
 		}
 		return fmt.Errorf("recovered sandbox %s without replaying any prompt; verify it and use -delete to clean it up", state.Session.Sandbox.ID)
 	}
-	if *remove {
-		if state.Session.Sandbox.ID == "" {
-			return errors.New("no sandbox reference in session file")
-		}
-		if err := provider.Delete(ctx, state.Session.Sandbox); err != nil {
-			return err
-		}
-		return os.Remove(*file)
+	if o.remove {
+		return o.delete(ctx, provider, state.Session.Sandbox)
 	}
-	var argv []string
-	if raw := env.Get("ENCLAVE_AGENT_ARGV"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &argv); err != nil || len(argv) == 0 {
-			return errors.New("set ENCLAVE_AGENT_ARGV to a JSON array for the installed Eino ACP worker")
-		}
-	}
-	command := sandbox.Command{Argv: argv, Dir: *cwd}
-	config := agent.Config{Cwd: *cwd, Launch: agent.EinoLaunch(command), Provision: provision, MinimumTokenValidity: time.Minute, ProcessIdleTimeout: *idle}
-	if len(argv) == 0 {
-		if !*chat {
-			return errors.New("set ENCLAVE_AGENT_ARGV for batch prompts or use -chat to install the worker automatically")
-		}
-		if env.Get("ENCLAVE_AGENT_MODEL") == "" || env.Get("ENCLAVE_AGENT_MODEL_URL") == "" {
-			return errors.New("set ENCLAVE_AGENT_MODEL and ENCLAVE_AGENT_MODEL_URL in .env for the sandbox worker")
-		}
-		config.Launch = uploadWorker(*cwd)
-	}
-	if *file != "" {
-		config.Provision = state.trackCreation(*file, *providerName, provider, provision)
-	}
-	client, err := agent.New(provider, config)
+	launch, err := o.launch(env)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	if o.file != "" {
+		provision = state.trackCreation(o.file, o.providerName, provider, provision)
+	}
+	client, err := agent.New(provider, agent.Config{Cwd: o.cwd, Launch: launch, Provision: provision, MinimumTokenValidity: time.Minute, ProcessIdleTimeout: o.idle})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, client.Close()) }()
+	request, err := state.request(env)
+	if err != nil {
+		return err
+	}
+	next := promptBuilder(request, env, o.providerName, state.Session.Sandbox.ID != "")
+	return o.execute(ctx, client, &state, next)
+}
+
+func (o options) delete(ctx context.Context, provider sandbox.Provider, ref sandbox.SandboxRef) error {
+	if ref.ID == "" {
+		return errors.New("no sandbox reference in session file")
+	}
+	if err := provider.Delete(ctx, ref); err != nil {
+		return err
+	}
+	return os.Remove(o.file)
+}
+
+func (o options) launch(env demo.Env) (agent.Launch, error) {
+	var argv []string
+	if raw := env.Get("ENCLAVE_AGENT_ARGV"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &argv); err != nil || len(argv) == 0 {
+			return agent.Launch{}, errors.New("set ENCLAVE_AGENT_ARGV to a JSON array for the installed Eino ACP worker")
+		}
+		return agent.EinoLaunch(sandbox.Command{Argv: argv, Dir: o.cwd}), nil
+	}
+
+	if !o.chat {
+		return agent.Launch{}, errors.New("set ENCLAVE_AGENT_ARGV for batch prompts or use -chat to install the worker automatically")
+	}
+	if env.Get("ENCLAVE_AGENT_MODEL") == "" || env.Get("ENCLAVE_AGENT_MODEL_URL") == "" {
+		return agent.Launch{}, errors.New("set ENCLAVE_AGENT_MODEL and ENCLAVE_AGENT_MODEL_URL in .env for the sandbox worker")
+	}
+	return uploadWorker(o.cwd), nil
+}
+
+func (state *savedState) request(env demo.Env) (agent.Request, error) {
 	request := agent.Request{
 		Settings: agent.EinoSettings{
 			Instructions: env.Get("ENCLAVE_AGENT_INSTRUCTIONS"),
@@ -115,54 +156,59 @@ func run() error {
 	}
 	if state.Session.Sandbox.ID != "" {
 		if state.Session.SessionID == "" {
-			return errors.New("the saved sandbox has no agent session; use -delete to clean it up")
+			return request, errors.New("the saved sandbox has no agent session; use -delete to clean it up")
 		}
 	} else {
 		request.Create.RequestID = demo.Name()
 		fmt.Fprintf(os.Stderr, "Sandbox creation recovery name: %s\n", request.Create.RequestID)
 	}
+	var err error
 	request.Model.Name = env.Get("ENCLAVE_AGENT_MODEL")
 	request.Model.BaseURL = env.Get("ENCLAVE_AGENT_MODEL_URL")
 	request.Model.Auth, err = endpointCredential(env, "ENCLAVE_AGENT_MODEL")
 	if err != nil {
-		return err
+		return request, err
 	}
 	if url := env.Get("ENCLAVE_AGENT_MCP_URL"); url != "" {
 		auth, err := endpointCredential(env, "ENCLAVE_AGENT_MCP")
 		if err != nil {
-			return err
+			return request, err
 		}
 		request.MCPServers = []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Type: "http", Name: "application", Url: url}}, Auth: auth}}
 	}
 	if url := env.Get("ENCLAVE_AGENT_OUTBOUND_URL"); url != "" {
 		auth, err := endpointCredential(env, "ENCLAVE_AGENT_OUTBOUND")
 		if err != nil {
-			return err
+			return request, err
 		}
 		auth.URL, auth.Delivery = url, agent.External
 		request.Outbound = []agent.EndpointCredential{auth}
 	}
-	next := promptBuilder(request, env, *providerName, state.Session.Sandbox.ID != "")
+	return request, nil
+}
+
+func (o options) execute(ctx context.Context, client *agent.Client, state *savedState, next func(int, string) (agent.Request, error)) error {
 	var ref agent.SessionRef
-	if *chat {
+	var err error
+	if o.chat {
 		defer context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })()
-		ref, err = chatLoop(ctx, client, &state, next, *file, os.Stdin)
+		ref, err = chatLoop(ctx, client, state, next, o.file, os.Stdin)
 	} else {
-		requests := make([]agent.Request, 0, flag.NArg())
-		for i, prompt := range flag.Args() {
+		requests := make([]agent.Request, 0, len(o.prompts))
+		for i, prompt := range o.prompts {
 			req, err := next(i, prompt)
 			if err != nil {
 				return err
 			}
 			requests = append(requests, req)
 		}
-		ref, err = runPrompts(ctx, client, &state, requests, *file, *cancelAfter)
+		ref, err = runPrompts(ctx, client, state, requests, o.file, o.cancelAfter)
 	}
 	if err != nil {
 		return err
 	}
-	if *deleteAfter || *file == "" {
-		return state.cleanup(ctx, ref, *file, *deleteAfter, client.DeleteSandbox)
+	if o.deleteAfter || o.file == "" {
+		return state.cleanup(ctx, ref, o.file, o.deleteAfter, client.DeleteSandbox)
 	}
 	return nil
 }
@@ -332,22 +378,6 @@ func runPrompts(ctx context.Context, client turnClient, state *savedState, reque
 	return state.Session, nil
 }
 
-type fixedSource struct{ token agent.Token }
-
-func (s fixedSource) Token(context.Context) (agent.Token, error) { return s.token, nil }
-
-func endpointCredential(env demo.Env, prefix string) (agent.EndpointCredential, error) {
-	value := env.Get(prefix + "_TOKEN")
-	if value == "" {
-		return agent.EndpointCredential{}, nil
-	}
-	expires, err := time.Parse(time.RFC3339, env.Get(prefix+"_EXPIRES_AT"))
-	if err != nil {
-		return agent.EndpointCredential{}, fmt.Errorf("set %s_EXPIRES_AT to an RFC3339 timestamp", prefix)
-	}
-	return agent.EndpointCredential{Delivery: agent.Internal, Source: fixedSource{agent.Token{Value: value, ExpiresAt: expires}}}, nil
-}
-
 type savedState struct {
 	Pending    *pendingCreation `json:",omitempty"`
 	incomplete bool             // current invocation only, including earlier chat turns
@@ -385,7 +415,8 @@ func (s *savedState) reconcileHistory() error {
 		return err
 	}
 	for i := len(s.History) - 1; i >= 0; i-- {
-		if s.History[i].Role == "user" && agent.ValidateHistory(s.History[:i]) == nil {
+		// A validated transcript cannot have unresolved calls before a user message.
+		if s.History[i].Role == einowire.User {
 			s.Interrupted = append(s.Interrupted, interruptedTurn{Messages: append([]agent.Message(nil), s.History[i:]...)})
 			s.History = s.History[:i]
 			return nil

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 
-	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/agent"
 )
 
@@ -18,13 +17,18 @@ type Chat interface {
 	Commit(context.Context, string, []agent.Message) error
 }
 
+// Session is the part of agent.Session used by the chat service.
+type Session interface {
+	Turn(context.Context, agent.Turn, ...func(agent.Event) error) (agent.Result, error)
+}
+
 // Run executes one admitted turn. Supply a non-nil empty history for a new
 // chat. Inspect the result on interruption. Never blindly retry a failed turn.
-func Run(ctx context.Context, chat Chat, session *agent.Session, id string, input []acp.ContentBlock, history []agent.Message) (agent.Result, error) {
-	if id == "" || history == nil {
+func Run(ctx context.Context, chat Chat, session Session, turn agent.Turn) (agent.Result, error) {
+	if turn.ID == "" || turn.History == nil {
 		return agent.Result{}, errors.New("execution ID and chat history are required")
 	}
-	result, err := session.Turn(ctx, agent.Turn{ID: id, Input: input, History: history}, func(event agent.Event) error {
+	result, err := session.Turn(ctx, turn, func(event agent.Event) error {
 		if event.Type == agent.SessionReady {
 			if err := chat.SaveSession(ctx, *event.Session); err != nil {
 				return err
@@ -35,5 +39,5 @@ func Run(ctx context.Context, chat Chat, session *agent.Session, id string, inpu
 	if err != nil || !result.Complete() {
 		return result, err
 	}
-	return result, chat.Commit(ctx, id, result.Messages)
+	return result, chat.Commit(ctx, turn.ID, result.Messages)
 }

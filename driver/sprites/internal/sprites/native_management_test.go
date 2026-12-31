@@ -1,6 +1,7 @@
 package sprites
 
 import (
+	"io"
 	"net/http"
 	"testing"
 
@@ -60,4 +61,59 @@ func TestPolicyNative(t *testing.T) {
 func TestNativeMutationGuard(t *testing.T) {
 	client := spriteRoutes(t, lookupReply("replacement"))
 	assert.ErrorIs(t, client.RenameFile(t.Context(), testRef(), "/a", "/b"), sandbox.ErrStale)
+}
+
+func TestListingErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status    int
+		body      string
+		err, want error
+	}{
+		"authorization": {403, `{"error":"denied"}`, nil, sandbox.ErrAuth},
+		"rate limit":    {429, `{"error":"slow"}`, nil, sandbox.ErrRateLimit},
+		"bad query":     {400, `{"error":"invalid"}`, nil, sandbox.ErrInvalid},
+		"transport":     {0, "", io.ErrUnexpectedEOF, sandbox.ErrTemporary},
+		"missing id":    {200, `{"sprites":[{"name":"demo"}]}`, nil, sandbox.ErrTemporary},
+		"missing name":  {200, `{"sprites":[{"id":"id"}]}`, nil, sandbox.ErrTemporary},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := spriteRoutes(t, conformance.Exchange{Request: "GET /v1/sprites", Status: tc.status, Response: tc.body, Err: tc.err})
+			_, err := c.ListSprites(t.Context(), ListOptions{})
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+	c, err := New(Config{Authenticate: func(*http.Request) error { return io.ErrClosedPipe }})
+	require.NoError(t, err)
+	_, err = c.ListSprites(t.Context(), ListOptions{})
+	assert.ErrorIs(t, err, sandbox.ErrAuth)
+	_, err = c.ListSprites(t.Context(), ListOptions{Limit: -1})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+}
+
+func TestPolicies(t *testing.T) {
+	ref, ctx := testRef(), t.Context()
+	const rules = `{"rules":[{"domain":"example.com","action":"allow"}]}`
+	c := verifiedRoutes(t,
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/policy/network", Response: rules},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/policy/network", JSON: rules},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/policy/privileges", Response: `{"noNewPrivileges":true}`},
+		conformance.Exchange{Request: "DELETE /v1/sprites/sprite-1/policy/privileges"},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/policy/resources", JSON: `{"memory":{"limit_mb":128,"autoscale":false}}`},
+		conformance.Exchange{Request: "DELETE /v1/sprites/sprite-1/policy/resources"},
+		conformance.Exchange{Request: "PUT /v1/sprites/sprite-1", JSON: `{"labels":[]}`},
+		conformance.Exchange{Request: "PUT /v1/sprites/sprite-1", JSON: `{"labels":["ok"]}`})
+	policy, err := c.GetNetworkPolicy(ctx, ref)
+	require.NoError(t, err)
+	assert.Equal(t, []NetworkPolicyRule{{Domain: "example.com", Action: "allow"}}, policy.Rules)
+	assert.NoError(t, c.UpdateNetworkPolicy(ctx, ref, policy))
+	privileges, err := c.GetPrivilegesPolicy(ctx, ref)
+	require.NoError(t, err)
+	assert.True(t, privileges.NoNewPrivileges)
+	assert.NoError(t, c.DeletePrivilegesPolicy(ctx, ref))
+	assert.NoError(t, c.SetResourcesPolicy(ctx, ref, ResourcesPolicy{Memory: MemoryPolicy{LimitMB: 128}}))
+	assert.NoError(t, c.DeleteResourcesPolicy(ctx, ref))
+	var labels []string
+	assert.NoError(t, c.Update(ctx, ref, UpdateOptions{Labels: &labels}))
+	assert.Nil(t, labels)
+	assert.NoError(t, c.Update(ctx, ref, UpdateOptions{Labels: &[]string{"ok"}}))
 }

@@ -2,16 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kelindar/enclave/driver/cloudflare/internal/cloudflare"
+	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/qualification/demo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The bridge must advertise the operations used in each example.
@@ -104,3 +109,18 @@ func existing() (context.Context, *cloudflare.Client, sandbox.SandboxRef) {
 func bridge() *cloudflare.Client { return demo.Must(newClient(nil)) }
 
 func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*cloudflare.Client)(nil)) }
+
+func TestBridgeConfig(t *testing.T) {
+	t.Setenv("ENCLAVE_CLOUDFLARE_URL", "https://bridge.example")
+	t.Setenv("ENCLAVE_CLOUDFLARE_TOKEN", "fixture")
+	conformance.Serve(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "bridge.example", r.URL.Host)
+		assert.Equal(t, "Bearer fixture", r.Header.Get("Authorization"))
+		assert.NoError(t, json.NewEncoder(w).Encode(cloudflare.Capabilities{Version: 1}))
+	})
+	c, err := newClient(nil)
+	require.NoError(t, err)
+	caps, err := c.Capabilities(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, caps.Version)
+}

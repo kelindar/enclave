@@ -46,17 +46,13 @@ func (c *Client) OpenProcess(ctx context.Context, ref sandbox.SandboxRef, cmd sa
 	if err != nil {
 		return nil, err
 	}
-	return execwire.NewProcess(ctx, conn.Close, func(data []byte) error {
-		if err := conn.WriteJSON(sessionFrame{Type: "stdin", Data: data}); err != nil {
+	send := func(frame sessionFrame) error {
+		if err := conn.WriteJSON(frame); err != nil {
 			return sessionError(err)
 		}
 		return nil
-	}, func() error {
-		if err := conn.WriteJSON(sessionFrame{Type: "stdin_close"}); err != nil {
-			return sessionError(err)
-		}
-		return nil
-	}, func(stdout, stderr io.Writer) (sandbox.Result, error) {
+	}
+	return execwire.NewProcess(ctx, conn.Close, func(data []byte) error { return send(sessionFrame{Type: "stdin", Data: data}) }, func() error { return send(sessionFrame{Type: "stdin_close"}) }, func(stdout, stderr io.Writer) (sandbox.Result, error) {
 		return readSessionOutput(conn, stdout, stderr)
 	}), nil
 }
@@ -92,14 +88,6 @@ func (c *Client) openSession(ctx context.Context, ref sandbox.SandboxRef, cmd sa
 	if target.Err != nil {
 		return nil, target.Err
 	}
-	var cwd string
-	if cmd.Dir != "" {
-		var err error
-		cwd, err = resolvePath(cmd.Dir)
-		if err != nil {
-			return nil, err
-		}
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	dialer := &c.wsDialer
@@ -119,7 +107,7 @@ func (c *Client) openSession(ctx context.Context, ref sandbox.SandboxRef, cmd sa
 	for _, key := range slices.Sorted(maps.Keys(cmd.Env)) {
 		env = append(env, key+"="+cmd.Env[key])
 	}
-	if err := conn.WriteJSON(sessionStart{Type: "start", Argv: cmd.Argv, CWD: cwd, Env: env, TTY: tty}); err != nil {
+	if err := conn.WriteJSON(sessionStart{Type: "start", Argv: cmd.Argv, CWD: workspacePath(cmd.Dir), Env: env, TTY: tty}); err != nil {
 		conn.Close()
 		return nil, sessionError(err)
 	}

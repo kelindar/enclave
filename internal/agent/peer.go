@@ -71,24 +71,30 @@ func (p *peer) event(event Event) error {
 // original protocol value, which may share slices or maps with the copy.
 func sanitize[T any](value T, secrets []string) (T, error) {
 	var projected T
-	data, err := json.Marshal(value)
+	data, err := encodeVisible(value, secrets)
 	if err != nil {
 		return projected, err
 	}
-	if len(secrets) > 0 {
-		var decoded any
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		if err := decoder.Decode(&decoded); err != nil {
-			return projected, err
-		}
-		data, err = json.Marshal(redactValues(decoded, secrets))
-		if err != nil {
-			return projected, err
-		}
-	}
 	err = json.Unmarshal(data, &projected)
 	return projected, err
+}
+
+func encodeVisible(value any, secrets []string) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil || len(secrets) == 0 {
+		return data, err
+	}
+	return redactJSON(data, secrets)
+}
+
+func redactJSON(data []byte, secrets []string) ([]byte, error) {
+	var decoded any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, err
+	}
+	return json.Marshal(redactValues(decoded, secrets))
 }
 
 func redactString(value string, secrets []string) string {
@@ -194,42 +200,54 @@ func redactChunks(chunks []*acp.ContentBlockText, secrets []string) bool {
 			if start < 0 {
 				break
 			}
-			offset := 0
-			for _, chunk := range chunks {
-				size := len(chunk.Text)
-				if start < offset+size && start+len(secret) > offset {
-					left, right := max(0, start-offset), min(size, start+len(secret)-offset)
-					marker := ""
-					if start >= offset {
-						marker = "[redacted]"
-					}
-					chunk.Text = chunk.Text[:left] + marker + chunk.Text[right:]
-				}
-				offset += size
-				if offset >= start+len(secret) {
-					break
-				}
-			}
+			redactRange(chunks, start, start+len(secret))
 			end = start
 		}
 	}
 	return tokenPrefixLength(joinedText(chunks), secrets) != 0
 }
 
+func redactRange(chunks []*acp.ContentBlockText, start, end int) {
+	for _, chunk := range chunks {
+		size := len(chunk.Text)
+		if start < size {
+			marker := ""
+			if start >= 0 {
+				marker = "[redacted]"
+			}
+			chunk.Text = chunk.Text[:max(0, start)] + marker + chunk.Text[min(size, end):]
+		}
+		if end <= size {
+			return
+		}
+		start -= size
+		end -= size
+	}
+}
+
+// Hold back a suffix that could be the start of a credential in the next chunk.
+func (p *peer) holdPrefix(update *acp.SessionNotification) {
+	text := updateText(update)
+	if text == nil {
+		return
+	}
+	length := tokenPrefixLength(text.Text, p.secrets)
+	if length == 0 {
+		return
+	}
+	cut := len(text.Text) - length
+	tail := text.Text[cut:]
+	text.Text = text.Text[:cut]
+	pending := acp.SessionNotification{SessionId: update.SessionId, Update: acp.UpdateAgentMessageText(tail)}
+	if update.Update.AgentThoughtChunk != nil {
+		pending.Update = acp.UpdateAgentThoughtText(tail)
+	}
+	p.pending = append(p.pending, pending)
+}
+
 func (p *peer) projectText(update acp.SessionNotification) error {
 	if len(p.pending) == 0 {
-		if text := updateText(&update); text != nil {
-			length := tokenPrefixLength(text.Text, p.secrets)
-			if length != 0 {
-				tail := text.Text[len(text.Text)-length:]
-				text.Text = text.Text[:len(text.Text)-length]
-				pending := acp.SessionNotification{SessionId: update.SessionId, Update: acp.UpdateAgentMessageText(tail)}
-				if update.Update.AgentThoughtChunk != nil {
-					pending.Update = acp.UpdateAgentThoughtText(tail)
-				}
-				p.pending = append(p.pending, pending)
-			}
-		}
+		p.holdPrefix(&update)
 		return p.emitUpdate(update)
 	}
 	p.pending = append(p.pending, update)
@@ -309,16 +327,19 @@ func (p *peer) beginPermission(req acp.RequestPermissionRequest) (acp.RequestPer
 	if p.flushPending() != nil {
 		return acp.RequestPermissionRequest{}, denied, false
 	}
-	observer := visible
+	return visible, denied, p.emitPermission(visible) == nil
+}
+
+// The observer and the decision handler must not share mutable request fields.
+func (p *peer) emitPermission(req acp.RequestPermissionRequest) error {
 	if p.emit != nil && p.permission != nil {
-		observer, err = sanitize(visible, nil)
+		var err error
+		req, err = sanitize(req, nil)
 		if err != nil {
-			p.fail(failure("copy permission request", sandbox.ErrState, sandbox.Unknown, err))
-			return acp.RequestPermissionRequest{}, denied, false
+			return p.fail(failure("copy permission request", sandbox.ErrState, sandbox.Unknown, err))
 		}
 	}
-	err = p.event(Event{Type: PermissionRequested, Permission: &observer})
-	return visible, denied, err == nil
+	return p.event(Event{Type: PermissionRequested, Permission: &req})
 }
 
 func (p *peer) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
@@ -363,11 +384,10 @@ func (p *peer) decidePermission(ctx context.Context, visible acp.RequestPermissi
 	case decision.Outcome.Cancelled != nil:
 		return decision
 	}
-	if selected := decision.Outcome.Selected; selected != nil {
-		for _, option := range options {
-			if selected.OptionId == option.OptionId {
-				return decision
-			}
+	// Validate requires exactly one outcome and cancellation was handled above.
+	for _, option := range options {
+		if decision.Outcome.Selected.OptionId == option.OptionId {
+			return decision
 		}
 	}
 	return denied

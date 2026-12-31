@@ -46,40 +46,9 @@ func installWorker(ctx context.Context, p sandbox.Provider, ref sandbox.SandboxR
 		return "", errors.New("expected an amd64 or arm64 Linux sandbox")
 	}
 	fmt.Fprintf(os.Stderr, "Building and uploading Eino for linux/%s…\n", arch)
-	dir, err := os.MkdirTemp("", "enclave-worker-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	binary := filepath.Join(dir, "worker")
-	build := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", binary, "github.com/kelindar/enclave/cmd/enclave-eino")
-	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		return "", err
-	}
-	src, err := os.Open(binary)
-	if err != nil {
-		return "", err
-	}
-	defer src.Close()
-	compressed, err := os.Create(binary + ".gz")
-	if err != nil {
-		return "", err
-	}
-	defer compressed.Close()
-	writer := gzip.NewWriter(compressed)
-	if _, err := io.Copy(writer, src); err != nil {
-		return "", err
-	}
-	if err := writer.Close(); err != nil {
-		return "", err
-	}
-	if _, err := compressed.Seek(0, io.SeekStart); err != nil {
-		return "", err
-	}
 	const worker = "/tmp/enclave-demo-eino"
-	if err := p.WriteFile(ctx, ref, worker+".gz", compressed); err != nil {
+	upload := func(r io.Reader) error { return p.WriteFile(ctx, ref, worker+".gz", r) }
+	if err := buildWorker(ctx, arch, "github.com/kelindar/enclave/cmd/enclave-eino", upload); err != nil {
 		return "", err
 	}
 	result, err = p.Exec(ctx, ref, sandbox.Command{Argv: []string{"sh", "-c", `set -e
@@ -96,4 +65,44 @@ rm -f "$1.gz"`, "install", worker}})
 		return "", errors.New("sandbox could not unpack the worker with gzip")
 	}
 	return worker, nil
+}
+
+func buildWorker(ctx context.Context, arch, pkg string, upload func(io.Reader) error) error {
+	dir, err := os.MkdirTemp("", "enclave-worker-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	binary := filepath.Join(dir, "worker")
+	build := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", binary, pkg)
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		return err
+	}
+	src, err := os.Open(binary)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	compressed, err := os.Create(binary + ".gz")
+	if err != nil {
+		return err
+	}
+	defer compressed.Close()
+	writer := gzip.NewWriter(compressed)
+	if _, err := io.Copy(writer, src); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	if _, err := compressed.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return upload(compressed)
 }

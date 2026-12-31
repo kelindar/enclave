@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"sync"
 
@@ -11,6 +12,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/internal/einowire"
 )
+
+const workerName = "enclave-eino"
 
 // Set by the release build. The wire major is negotiated separately.
 var workerVersion = "dev"
@@ -39,7 +42,7 @@ func (w *worker) Initialize(_ context.Context, req acp.InitializeRequest) (acp.I
 	}
 	return acp.InitializeResponse{
 		ProtocolVersion: version,
-		AgentInfo:       &acp.Implementation{Name: "enclave-eino", Version: workerVersion},
+		AgentInfo:       &acp.Implementation{Name: workerName, Version: workerVersion},
 		AuthMethods:     []acp.AuthMethod{},
 		Meta:            meta,
 		AgentCapabilities: acp.AgentCapabilities{
@@ -118,12 +121,12 @@ func (w *worker) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse,
 	return acp.LogoutResponse{}, acp.NewMethodNotFound("logout")
 }
 
-func (w *worker) CloseSession(ctx context.Context, req acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+func (w *worker) CloseSession(_ context.Context, req acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	w.delete(req.SessionId)
 	return acp.CloseSessionResponse{}, nil
 }
 
-func (w *worker) DeleteSession(ctx context.Context, req acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+func (w *worker) DeleteSession(_ context.Context, req acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
 	w.delete(req.SessionId)
 	return acp.DeleteSessionResponse{}, nil
 }
@@ -162,6 +165,8 @@ func (w *worker) close() {
 
 func (s *session) close() {
 	for _, conn := range s.mcp {
-		_ = conn.session.Close()
+		if err := conn.session.Close(); err != nil {
+			slog.Debug("MCP session close failed", "server", conn.name)
+		}
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/kelindar/enclave/driver/upstash/internal/upstash"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/qualification/demo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // These examples are compile-checked API recipes. They intentionally have no
@@ -71,3 +73,14 @@ func Example_upstash_attachedHeaders() {
 }
 
 func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*upstash.Client)(nil)) }
+
+func TestConfiguration(t *testing.T) {
+	t.Setenv("UPSTASH_BOX_BASE_URL", "https://box.example")
+	t.Setenv("UPSTASH_BOX_API_KEY", "test")
+	client, err := newClient(nil)
+	require.NoError(t, err)
+	assert.NotNil(t, client)
+	t.Setenv("UPSTASH_BOX_API_KEY", "")
+	_, err = newClient(nil)
+	assert.ErrorIs(t, err, sandbox.ErrAuth)
+}

@@ -2,6 +2,7 @@
 package einowire
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,7 @@ func DecodePrompt(meta acp.Meta) (Prompt, error) {
 	return p, p.Validate()
 }
 
+// ValidateMessages permits an interrupted final group of tool calls.
 func ValidateMessages(messages []Message) error {
 	return validateMessages(messages, false)
 }
@@ -108,42 +110,13 @@ func ValidateHistory(messages []Message) error {
 }
 
 func validateMessages(messages []Message, complete bool) error {
-	calls := make(map[string]bool) // true until the corresponding result arrives
-	pending := 0
+	calls := toolCalls{open: make(map[string]bool)}
 	for _, m := range messages {
-		if pending != 0 && m.Role != "tool" {
-			return errors.New("unresolved tool calls must be followed by tool results")
+		if err := m.validateRole(calls.pending > 0); err != nil {
+			return err
 		}
-		if m.Role != "tool" && m.ToolCallID != "" {
-			return errors.New("unexpected tool result ID")
-		}
-		if m.Role != "assistant" && len(m.ToolCalls) > 0 {
-			return errors.New("only assistant messages can call tools")
-		}
-		switch m.Role {
-		case "user", "system":
-		case "assistant":
-			for _, call := range m.ToolCalls {
-				if call.ID == "" || call.Name == "" {
-					return errors.New("tool call requires an ID and function name")
-				}
-				if _, seen := calls[call.ID]; seen {
-					return fmt.Errorf("duplicate tool call %q", call.ID)
-				}
-				calls[call.ID] = true
-				pending++
-			}
-		case "tool":
-			if len(m.Parts) > 0 {
-				return errors.New("tool message contains unsupported fields")
-			}
-			if !calls[m.ToolCallID] {
-				return fmt.Errorf("tool result %q has no corresponding tool call", m.ToolCallID)
-			}
-			calls[m.ToolCallID] = false
-			pending--
-		default:
-			return errors.New("invalid transcript role")
+		if err := calls.accept(m); err != nil {
+			return err
 		}
 		for _, p := range m.Parts {
 			if !p.valid(m.Role) {
@@ -151,16 +124,64 @@ func validateMessages(messages []Message, complete bool) error {
 			}
 		}
 	}
-	if complete && pending != 0 {
+	if complete && calls.pending != 0 {
 		return errors.New("history contains an unresolved tool call")
 	}
 	return nil
 }
 
+type toolCalls struct {
+	open    map[string]bool // Keep closed IDs to reject duplicate calls.
+	pending int
+}
+
+func (calls *toolCalls) accept(m Message) error {
+	if m.Role == Tool {
+		if !calls.open[m.ToolCallID] {
+			return fmt.Errorf("tool result %q has no corresponding tool call", m.ToolCallID)
+		}
+		calls.open[m.ToolCallID] = false
+		calls.pending--
+		return nil
+	}
+	for _, call := range m.ToolCalls {
+		if call.ID == "" || call.Name == "" {
+			return errors.New("tool call requires an ID and function name")
+		}
+		if _, seen := calls.open[call.ID]; seen {
+			return fmt.Errorf("duplicate tool call %q", call.ID)
+		}
+		calls.open[call.ID] = true
+		calls.pending++
+	}
+	return nil
+}
+
+func (m Message) validateRole(pending bool) error {
+	switch {
+	case pending && m.Role != Tool:
+		return errors.New("unresolved tool calls must be followed by tool results")
+	case m.Role != Tool && m.ToolCallID != "":
+		return errors.New("unexpected tool result ID")
+	case m.Role != Assistant && len(m.ToolCalls) > 0:
+		return errors.New("only assistant messages can call tools")
+	case m.Role == Tool && len(m.Parts) > 0:
+		return errors.New("tool message contains unsupported fields")
+	}
+	switch m.Role {
+	case User, System, Assistant, Tool:
+		return nil
+	default:
+		return errors.New("invalid transcript role")
+	}
+}
+
 func (p Part) valid(role Role) bool {
 	reason, search := p.extra["reasoning"], p.extra["tool_search_result"]
-	if reason != nil && (len(reason) == 0 || reason[0] != '{') || search != nil && (len(search) == 0 || search[0] != '{') {
-		return false
+	for _, raw := range [...]json.RawMessage{reason, search} {
+		if raw != nil && !bytes.HasPrefix(raw, []byte("{")) {
+			return false
+		}
 	}
 	return PartCheck{Part: p, Legacy: p.legacy, Reasoning: reason != nil, Search: search != nil}.Valid(role)
 }
@@ -171,33 +192,18 @@ type PartCheck struct {
 	Legacy, Reasoning, Search bool
 }
 
+// Valid checks the role and payload against the declared content type.
 func (p PartCheck) Valid(role Role) bool {
 	legacy := p.Legacy || role == System
-	media := [4]*Media{p.Image, p.Audio, p.Video, p.File}
+	media := [...]*Media{p.Image, p.Audio, p.Video, p.File}
 	types := [...]string{"image_url", "audio_url", "video_url", "file_url"}
 	for i, src := range media {
-		if (src != nil) != (p.Type == types[i]) {
-			return false
-		}
-		if src == nil {
-			continue
-		}
-		url := src.URL != nil && *src.URL != ""
-		if legacy {
-			if url == (src.URI != "") {
-				return false
-			}
-		} else if src.Base64Data != nil {
-			if *src.Base64Data == "" || src.URL != nil {
-				return false
-			}
-		} else if !url {
+		if (src != nil) != (p.Type == types[i]) || src != nil && !src.valid(legacy) {
 			return false
 		}
 	}
 	if p.Reasoning || p.Search {
-		return !legacy && p.Text == "" && (role == Assistant && p.Type == "reasoning" && p.Reasoning && !p.Search ||
-			role == User && p.Type == "tool_search_result" && p.Search && !p.Reasoning)
+		return p.validExtension(role, legacy)
 	}
 	switch p.Type {
 	case "text", "image_url", "audio_url", "video_url":
@@ -206,5 +212,28 @@ func (p PartCheck) Valid(role Role) bool {
 		return legacy || role != Assistant
 	default:
 		return false
+	}
+}
+
+func (p PartCheck) validExtension(role Role, legacy bool) bool {
+	switch {
+	case legacy || p.Text != "" || p.Reasoning == p.Search:
+		return false
+	case p.Reasoning:
+		return role == Assistant && p.Type == "reasoning"
+	default:
+		return role == User && p.Type == "tool_search_result"
+	}
+}
+
+func (m Media) valid(legacy bool) bool {
+	url := m.URL != nil && *m.URL != ""
+	switch {
+	case legacy:
+		return url != (m.URI != "")
+	case m.Base64Data != nil:
+		return *m.Base64Data != "" && m.URL == nil
+	default:
+		return url
 	}
 }

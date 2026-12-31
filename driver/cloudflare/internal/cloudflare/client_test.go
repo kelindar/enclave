@@ -25,6 +25,8 @@ func bridgeFixture(t *testing.T, replies ...conformance.Exchange) *Client {
 	return client
 }
 
+const standardOutput = "stdout"
+
 var (
 	capabilitiesReply = conformance.Exchange{Request: "GET /v1/capabilities", Response: `{"version":1}`}
 	demoRef           = sandbox.SandboxRef{Provider: provider, ID: "demo"}
@@ -90,7 +92,7 @@ func TestExecOutput(t *testing.T) {
 	var body bytes.Buffer
 	enc, exit := json.NewEncoder(&body), 7
 	for range 17 {
-		require.NoError(t, enc.Encode(execEvent{Type: "stdout", Data: make([]byte, 64<<10)}))
+		require.NoError(t, enc.Encode(execEvent{Type: standardOutput, Data: make([]byte, 64<<10)}))
 	}
 	require.NoError(t, enc.Encode(execEvent{Type: "stderr", Data: []byte("error output")}))
 	require.NoError(t, enc.Encode(execEvent{Type: "exit", Result: sandbox.Result{ExitCode: &exit, StderrTruncated: true}}))
@@ -191,4 +193,12 @@ func liveConfig(t *testing.T) Config {
 		r.Header.Set("Authorization", "Bearer "+token)
 		return nil
 	}}
+}
+
+func TestUnavailableBridge(t *testing.T) {
+	c := bridgeFixture(t, conformance.Exchange{Request: capabilitiesReply.Request, Err: io.ErrUnexpectedEOF},
+		conformance.Exchange{Request: "GET /v1/sandboxes/demo", Status: 404})
+	assert.ErrorIs(t, c.Delete(t.Context(), demoRef), io.ErrUnexpectedEOF)
+	_, err := c.Status(t.Context(), demoRef)
+	assert.ErrorIs(t, err, sandbox.ErrNotFound)
 }

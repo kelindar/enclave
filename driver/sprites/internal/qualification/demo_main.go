@@ -19,14 +19,17 @@ func main() {
 	token := env.Get("SPRITES_TOKEN")
 	client := demo.ValueOrExit(newClient(env))
 	name := demo.ValueOrExit(sprites.NewName("enclave-example"))
-	if err := demo.WithSandbox(client, name, nil, func(ctx context.Context, saved sandbox.SandboxRef, status sandbox.Status) error {
+	err := demo.WithSandbox(client, name, nil, func(ctx context.Context, saved sandbox.SandboxRef, status sandbox.Status) error {
 		return walkthrough(ctx, client, saved, status)
-	}); err != nil {
-		var failure *sandbox.Error
-		if errors.As(err, &failure) && failure.RequestID != "" && !strings.Contains(failure.RequestID, token) {
-			log.Printf("Fly request ID: %q", failure.RequestID)
-		}
-		log.Fatal(err)
+	})
+	reportRequest(err, token)
+	demo.ExitOnError(err)
+}
+
+func reportRequest(err error, token string) {
+	var failure *sandbox.Error
+	if errors.As(err, &failure) && failure.RequestID != "" && !strings.Contains(failure.RequestID, token) {
+		log.Printf("Fly request ID: %q", failure.RequestID)
 	}
 }
 
@@ -45,13 +48,9 @@ func walkthrough(ctx context.Context, client *sprites.Client, saved sandbox.Sand
 	result, err := client.ExecStream(ctx, saved, sandbox.Command{Argv: []string{
 		"sh", "-c", `cat "$1" && printf 'message on stderr\n' >&2 && exit 7`, "enclave-example", file,
 	}}, os.Stdout, os.Stderr)
-	if err != nil {
-		return fmt.Errorf("stream command: %w", err)
+	if err := checkExit(result, err); err != nil {
+		return err
 	}
-	if result.ExitCode == nil || *result.ExitCode != 7 {
-		return errors.New("expected the command to exit with code 7")
-	}
-	fmt.Printf("Command exited with code %d\n", *result.ExitCode)
 
 	// Keep the concrete client for Fly-specific checkpoint operations.
 	const comment = "before editing the example file"
@@ -86,6 +85,17 @@ func walkthrough(ctx context.Context, client *sprites.Client, saved sandbox.Sand
 		return fmt.Errorf("check restored file: %w", err)
 	}
 	fmt.Println("Verified the original file contents after restore")
+	return nil
+}
+
+func checkExit(result sandbox.Result, err error) error {
+	if err != nil {
+		return fmt.Errorf("stream command: %w", err)
+	}
+	if result.ExitCode == nil || *result.ExitCode != 7 {
+		return errors.New("expected the command to exit with code 7")
+	}
+	fmt.Printf("Command exited with code %d\n", *result.ExitCode)
 	return nil
 }
 

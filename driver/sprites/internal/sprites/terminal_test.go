@@ -5,16 +5,15 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,30 +64,12 @@ func TestTerminalDial(t *testing.T) {
 
 func socketFixture(t *testing.T, serve func(*websocket.Conn, *http.Request)) *Client {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if errors.Is(err, os.ErrPermission) {
-		t.Skip("loopback listener unavailable")
-	}
-	require.NoError(t, err)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/sprites/sprite-1" {
-			_, _ = io.WriteString(w, spriteRecord("sprite-1", "running"))
-			return
-		}
-
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if !assert.NoError(t, err) {
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		serve(conn, r)
+	transport := conformance.Transport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, lookupReply("").Request, r.Method+" "+r.URL.Path)
+		body := strings.NewReader(spriteRecord(testRef().ID, "running"))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
 	})
-	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
-	server.Start()
-	t.Cleanup(server.Close)
-	client, err := New(Config{Endpoint: server.URL})
+	client, err := New(Config{Endpoint: conformance.Socket(t, serve), HTTPClient: &http.Client{Transport: transport}})
 	require.NoError(t, err)
 	return client
 }
@@ -129,6 +110,7 @@ func TestTerminalFrames(t *testing.T) {
 	code, ok := term.ExitCode()
 	assert.True(t, ok)
 	assert.Equal(t, 7, code)
+	assert.ErrorIs(t, term.Resize(1, 1), io.EOF)
 }
 
 func TestProcessFrames(t *testing.T) {
@@ -252,4 +234,189 @@ func TestExecMessages(t *testing.T) {
 		assert.ErrorIs(t, err, sandbox.ErrUnknown)
 		assert.Nil(t, result.ExitCode)
 	})
+}
+
+func TestControlFrames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		frame   string
+		code    *int
+		session string
+		want    error
+	}{
+		"known exit":       {frame: `control:{"type":"exit","code":7}`, code: new(7)},
+		"terminal":         {frame: `{"type":"session_info","tty":true}`, want: sandbox.ErrUnknown},
+		"missing identity": {frame: `{"type":"session_info"}`},
+		"identity":         {frame: `{"type":"session_info","session_id":"42"}`, session: "42"},
+		"rejected":         {frame: `{"type":"error"}`, want: sandbox.ErrUnknown},
+		"long":             {frame: strings.Repeat("a", 16385), want: sandbox.ErrUnknown},
+		"bad JSON":         {frame: "{", want: sandbox.ErrUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var observed string
+			code, err := readControl(strings.NewReader(tc.frame), func(id string) { observed = id })
+			assert.ErrorIs(t, err, tc.want)
+			assert.Equal(t, tc.code, code)
+			assert.Equal(t, tc.session, observed)
+		})
+	}
+	_, err := readControl(iotest.ErrReader(io.ErrClosedPipe), nil)
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	_, err = readControl(strings.NewReader(`{"type":"session_info","session_id":"42"}`), nil)
+	assert.NoError(t, err)
+}
+
+func TestBinaryFrames(t *testing.T) {
+	for name, body := range map[string]io.Reader{
+		"missing tag":        strings.NewReader(""),
+		"unknown tag":        strings.NewReader("\x07"),
+		"extra exit byte":    strings.NewReader("\x03\x00\x00"),
+		"interrupted exit":   io.MultiReader(strings.NewReader("\x03\x07"), iotest.ErrReader(io.ErrClosedPipe)),
+		"interrupted output": io.MultiReader(strings.NewReader("\x01"), iotest.ErrReader(io.ErrClosedPipe)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, err := readBinary(body, [2]io.Writer{io.Discard, io.Discard})
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+			assert.Nil(t, code)
+		})
+	}
+}
+
+func TestTerminalErrors(t *testing.T) {
+	for name, body := range map[string]string{"lost connection": "", "missing code": `{"type":"exit"}`, "rejected": `{"type":"error"}`} {
+		t.Run(name, func(t *testing.T) {
+			c := socketFixture(t, func(conn *websocket.Conn, _ *http.Request) {
+				assert.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("metadata")))
+				if body != "" {
+					assert.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(body)))
+				}
+			})
+			term, err := c.OpenTerminal(t.Context(), testRef(), sandbox.Command{Argv: []string{"sh"}})
+			require.NoError(t, err)
+			_, err = io.ReadAll(term)
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+			_, err = term.Write([]byte("ls"))
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+			_, err = term.Write(nil)
+			assert.NoError(t, err)
+			assert.ErrorIs(t, term.Resize(1, 1), sandbox.ErrUnknown)
+			assert.ErrorIs(t, term.Resize(0, 1), sandbox.ErrInvalid)
+			assert.ErrorIs(t, term.Resize(1, 0), sandbox.ErrInvalid)
+			_, err = term.Read(make([]byte, 1))
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+			assert.NoError(t, term.Close())
+			assert.NoError(t, term.Close())
+		})
+	}
+}
+
+func readUntilClose(conn *websocket.Conn, _ *http.Request) {
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+	}
+}
+
+func TestTerminalClose(t *testing.T) {
+	c := socketFixture(t, readUntilClose)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ref := sandbox.CommandRef{Sandbox: testRef(), ID: "42"}
+	session, err := c.AttachTerminal(ctx, ref)
+	require.NoError(t, err)
+	cancel()
+	_, err = io.ReadAll(session)
+	assert.ErrorIs(t, err, context.Canceled)
+	session, err = c.AttachTerminal(t.Context(), ref)
+	require.NoError(t, err)
+	assert.NoError(t, session.Close())
+	_, err = session.Write([]byte("ls"))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	term, ok := session.(*terminal)
+	require.True(t, ok)
+	assert.ErrorIs(t, term.fail(io.EOF), io.ErrClosedPipe)
+}
+
+func TestWriteFailures(t *testing.T) {
+	cmd := sandbox.Command{Argv: []string{"sh"}}
+	for name, run := range map[string]func(*Client) error{
+		"initial dimensions": func(c *Client) error {
+			_, err := c.OpenTerminalWithOptions(t.Context(), testRef(), cmd, TerminalOptions{Rows: 1, Cols: 1})
+			return err
+		},
+		"terminal input": func(c *Client) error {
+			term, err := c.OpenTerminal(t.Context(), testRef(), cmd)
+			require.NoError(t, err)
+			_, err = term.Write([]byte("ls"))
+			assert.NoError(t, term.Close())
+			return err
+		},
+		"process input": func(c *Client) error {
+			p, err := c.OpenProcess(t.Context(), testRef(), cmd)
+			require.NoError(t, err)
+			_, err = p.Stdin().Write([]byte("ls"))
+			assert.NoError(t, p.Close())
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := socketFixture(t, readUntilClose)
+			dialer := conformance.FailSocketWrite(0)
+			c.wsDialer = &dialer
+			err := run(c)
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+		})
+	}
+}
+
+type handshakeDialer struct {
+	websocket.Dialer
+	headersOnly bool
+}
+
+func (d *handshakeDialer) DialContext(ctx context.Context, endpoint string, headers http.Header) (*websocket.Conn, *http.Response, error) {
+	conn, resp, err := d.Dialer.DialContext(ctx, endpoint, headers)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := resp.Body.Close(); err != nil {
+		return nil, nil, err
+	}
+	if d.headersOnly {
+		return conn, &http.Response{Header: resp.Header}, nil
+	}
+	return conn, nil, nil
+}
+
+func TestHandshake(t *testing.T) {
+	cmd := sandbox.Command{Argv: []string{"sh"}}
+	for _, headersOnly := range []bool{false, true} {
+		c := socketFixture(t, func(conn *websocket.Conn, _ *http.Request) {
+			assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{3, 7}))
+		})
+		c.wsDialer = &handshakeDialer{headersOnly: headersOnly}
+		result, err := c.Exec(t.Context(), testRef(), cmd)
+		require.NoError(t, err)
+		assert.Equal(t, new(7), result.ExitCode)
+	}
+	for status, kind := range map[int]error{403: sandbox.ErrAuth, 501: sandbox.ErrUnsupported} {
+		resp := &http.Response{StatusCode: status, Header: http.Header{"Fly-Request-Id": {"req"}}}
+		err := terminalDialError(resp, websocket.ErrBadHandshake)
+		assert.ErrorIs(t, err, kind)
+		var failure *sandbox.Error
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, "req", failure.RequestID)
+	}
+	c := spriteRoutes(t, lookupReply(testRef().ID))
+	c.auth = func(req *http.Request) error {
+		if req.URL.Scheme == "wss" {
+			return io.ErrClosedPipe
+		}
+		return nil
+	}
+	_, err := c.Exec(t.Context(), testRef(), cmd)
+	assert.ErrorIs(t, err, sandbox.ErrAuth)
+	_, err = c.ExecHTTPStream(t.Context(), testRef(), sandbox.Command{}, nil, nil)
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }

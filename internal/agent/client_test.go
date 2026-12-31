@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,12 +10,20 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+)
+
+const (
+	nativeSession = "native"
+	testWorker    = "worker"
+	lookupTool    = "lookup"
 )
 
 type fixtureProvider struct {
@@ -36,6 +44,7 @@ type fixtureProvider struct {
 	prompt                                chan json.RawMessage
 	messages                              []Message
 	sendMessages                          bool
+	responses                             map[string]fixtureReply
 }
 
 var fixtureRef = sandbox.SandboxRef{Provider: "fixture", ID: "sandbox"}
@@ -97,135 +106,152 @@ func (p *fixtureProcess) Wait() (sandbox.Result, error) {
 	return sandbox.Result{}, sandbox.ErrUnknown
 }
 
+type fixtureReply struct {
+	Result any               `json:"result,omitempty"`
+	Error  *acp.RequestError `json:"error,omitempty"`
+}
+
+type fixtureRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+type fixtureWorker struct {
+	*fixtureProvider
+	encoder                *json.Encoder
+	cmd                    sandbox.Command
+	id                     string
+	pending, sessionParams json.RawMessage
+}
+
 func (p *fixtureProvider) serve(conn net.Conn, cmd sandbox.Command) {
 	defer conn.Close()
-	decoder, encoder := json.NewDecoder(bufio.NewReader(conn)), json.NewEncoder(conn)
-	var pending json.RawMessage
-	var sessionParams json.RawMessage
-	sessionID := cmd.Env["FIXTURE_SESSION_ID"]
-	if sessionID == "" {
-		sessionID = "native"
-	}
+	worker := fixtureWorker{fixtureProvider: p, encoder: json.NewEncoder(conn), cmd: cmd, id: cmp.Or(cmd.Env["FIXTURE_SESSION_ID"], nativeSession)}
+	decoder := json.NewDecoder(conn)
 	for {
-		var request struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if decoder.Decode(&request) != nil {
-			return
-		}
-		respond := func(id json.RawMessage, result any) bool {
-			return encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result}) == nil
-		}
-		notify := func(text string) bool {
-			return encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": acp.SessionNotification{SessionId: acp.SessionId(sessionID), Update: acp.UpdateAgentMessageText(text)}}) == nil
-		}
-		switch request.Method {
-		case "initialize":
-			p.initialized.Add(1)
-			caps := map[string]any{"mcpCapabilities": map[string]any{"http": true}, "loadSession": p.load}
-			if !p.load || p.eino {
-				caps["sessionCapabilities"] = map[string]any{"resume": map[string]any{}}
-			}
-			response := map[string]any{"protocolVersion": 1, "agentCapabilities": caps}
-			if p.eino {
-				worker := p.workerCaps
-				if worker == nil {
-					worker = map[string]any{"major": 1, "turn_id": true, "tool_events": true}
-				}
-				response["agentInfo"] = map[string]any{"name": "fixture", "version": "1.0.7"}
-				response["_meta"] = map[string]any{"enclave.dev/eino": true, "enclave.dev/worker": worker}
-			}
-			if !respond(request.ID, response) {
-				return
-			}
-		case "session/new", "session/resume", "session/load":
-			if request.Method != "session/new" {
-				p.resumed.Add(1)
-			}
-			sessionParams = request.Params
-			if p.serverMCP != nil {
-				p.serverMCP <- request.Params
-			}
-			if request.Method == "session/load" && !notify("historical") {
-				return
-			}
-			if request.Method == "session/new" {
-				if !respond(request.ID, map[string]any{"sessionId": sessionID}) {
-					return
-				}
-			} else if !respond(request.ID, map[string]any{}) {
-				return
-			}
-		case "session/prompt":
-			p.prompts.Add(1)
-			if p.eino {
-				select {
-				case p.prompt <- append(json.RawMessage(nil), request.Params...):
-				default:
-				}
-				if sessionID == p.blockSession {
-					pending = request.ID
-					close(p.dispatched)
-					continue
-				}
-				if !notify("ok") {
-					return
-				}
-				result := map[string]any{"stopReason": "end_turn"}
-				if p.sendMessages {
-					messages := p.messages
-					if messages == nil {
-						messages = []Message{textMessage("user", "current"), textMessage("assistant", "ok")}
-					}
-					result["_meta"] = map[string]any{"enclave.dev/eino": map[string]any{"messages": messages}}
-				}
-				if !respond(request.ID, result) {
-					return
-				}
-				continue
-			}
-			if p.requestHook != nil {
-				if err := p.requestHook(sessionParams, cmd); err != nil {
-					// A real worker stays connected after responding. EOF can race ACP error delivery.
-					if encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000, "message": "authentication failed"}}) != nil {
-						return
-					}
-					continue
-				}
-			}
-			if p.dispatched != nil {
-				close(p.dispatched)
-			}
-			if !notify("hello") {
-				return
-			}
-			if p.disconnect {
-				return
-			}
-			if p.block {
-				pending = request.ID
-				continue
-			}
-			if !notify(" world") || !respond(request.ID, map[string]any{"stopReason": "end_turn"}) {
-				return
-			}
-		case "session/cancel":
-			if pending != nil {
-				result := map[string]any{"stopReason": "cancelled"}
-				if p.eino {
-					result["_meta"] = map[string]any{"enclave.dev/eino": map[string]any{"messages": []Message{textMessage("user", "cancelled"), {Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "unfinished", Name: "lookup"}}}}}}
-				}
-				if !respond(pending, result) {
-					return
-				}
-				pending = nil
-			}
-		default:
+		var req fixtureRequest
+		if decoder.Decode(&req) != nil || !worker.handle(req) {
 			return
 		}
 	}
+}
+
+func (w *fixtureWorker) handle(req fixtureRequest) bool {
+	if reply, ok := w.responses[req.Method]; ok {
+		// Stay connected after an RPC error, since EOF can race its delivery.
+		return w.respond(req.ID, reply)
+	}
+	switch req.Method {
+	case "initialize":
+		w.initialized.Add(1)
+		return w.respond(req.ID, fixtureReply{Result: w.capabilities()})
+	case "session/new", "session/resume", "session/load":
+		return w.open(req)
+	case "session/prompt":
+		w.prompts.Add(1)
+		if w.eino {
+			return w.einoPrompt(req)
+		}
+		return w.genericPrompt(req)
+	case "session/cancel":
+		if w.pending == nil {
+			return true
+		}
+		id := w.pending
+		w.pending = nil
+		messages := []Message{textMessage("user", "cancelled"), {Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "unfinished", Name: lookupTool}}}}
+		return w.complete(id, acp.StopReasonCancelled, messages)
+	default:
+		return false
+	}
+}
+
+func (w *fixtureWorker) open(req fixtureRequest) bool {
+	w.sessionParams = req.Params
+	if w.serverMCP != nil {
+		w.serverMCP <- req.Params
+	}
+	if req.Method == "session/new" {
+		return w.respond(req.ID, fixtureReply{Result: acp.NewSessionResponse{SessionId: acp.SessionId(w.id)}})
+	}
+	w.resumed.Add(1)
+	if req.Method == "session/load" && !w.notify("historical") {
+		return false
+	}
+	return w.respond(req.ID, fixtureReply{Result: struct{}{}})
+}
+
+func (w *fixtureWorker) capabilities() map[string]any {
+	caps := map[string]any{"mcpCapabilities": acp.McpCapabilities{Http: true}, "loadSession": w.load}
+	if !w.load || w.eino {
+		caps["sessionCapabilities"] = map[string]any{"resume": struct{}{}}
+	}
+	response := map[string]any{"protocolVersion": 1, "agentCapabilities": caps}
+	if w.eino {
+		var worker any = w.workerCaps
+		if w.workerCaps == nil {
+			worker = einowire.Capabilities{Major: 1, TurnID: true, ToolEvents: true}
+		}
+		response["_meta"] = map[string]any{einowire.Key: true, einowire.WorkerKey: worker}
+	}
+	return response
+}
+
+func (w *fixtureWorker) genericPrompt(req fixtureRequest) bool {
+	if w.requestHook != nil && w.requestHook(w.sessionParams, w.cmd) != nil {
+		return w.respond(req.ID, fixtureReply{Error: acp.NewAuthRequired(nil)})
+	}
+	if w.dispatched != nil {
+		close(w.dispatched)
+	}
+	switch {
+	case !w.notify("hello") || w.disconnect:
+		return false
+	case w.block:
+		w.pending = req.ID
+		return true
+	default:
+		return w.notify(" world") && w.complete(req.ID, acp.StopReasonEndTurn, nil)
+	}
+}
+
+func (w *fixtureWorker) einoPrompt(req fixtureRequest) bool {
+	select {
+	case w.prompt <- req.Params:
+	default:
+	}
+	if w.id == w.blockSession {
+		w.pending = req.ID
+		close(w.dispatched)
+		return true
+	}
+	messages := w.messages
+	if messages == nil {
+		messages = []Message{textMessage("user", "current"), textMessage("assistant", "ok")}
+	}
+	return w.notify("ok") && w.complete(req.ID, acp.StopReasonEndTurn, messages)
+}
+
+func (w *fixtureWorker) complete(id json.RawMessage, reason acp.StopReason, messages []Message) bool {
+	result := map[string]any{"stopReason": reason}
+	if w.eino && w.sendMessages {
+		result["_meta"] = map[string]any{einowire.Key: einowire.Result[Message]{Messages: messages}}
+	}
+	return w.respond(id, fixtureReply{Result: result})
+}
+
+func (w *fixtureWorker) respond(id json.RawMessage, reply fixtureReply) bool {
+	return w.encoder.Encode(struct {
+		Version string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		fixtureReply
+	}{"2.0", id, reply}) == nil
+}
+
+func (w *fixtureWorker) notify(text string) bool {
+	event := acp.SessionNotification{SessionId: acp.SessionId(w.id), Update: acp.UpdateAgentMessageText(text)}
+	return w.encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": event}) == nil
 }
 
 func TestRunContinuation(t *testing.T) {
@@ -534,4 +560,203 @@ func TestUnconfirmedProcessRecords(t *testing.T) {
 		require.NoError(t, c.DeleteSandbox(t.Context(), fixtureRef))
 		require.NoError(t, c.checkRetirements(fixtureRef))
 	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	_, err := New(nil, Config{Cwd: "/tmp", Launch: EinoLaunch(sandbox.Command{Argv: []string{testWorker}})})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	p := new(fixtureProvider)
+	c := reusableClient(t, p, 0)
+	for name, req := range map[string]Request{
+		"empty":              {},
+		"malformed input":    {Input: []acp.ContentBlock{{}}},
+		"missing session ID": {Session: &SessionRef{Sandbox: fixtureRef}},
+		"missing sandbox ID": {Session: &SessionRef{SessionID: nativeSession}},
+		"empty sandbox":      {Sandbox: &sandbox.SandboxRef{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if req.Session != nil || req.Sandbox != nil {
+				req.Input = Text("hi").Input
+			}
+			_, err := c.Run(t.Context(), req, nil)
+			assert.ErrorIs(t, err, sandbox.ErrInvalid)
+		})
+	}
+	assert.Zero(t, p.created.Load())
+	assert.Zero(t, p.opened.Load())
+}
+
+func TestCloseAdmission(t *testing.T) {
+	p := new(fixtureProvider)
+	c := reusableClient(t, p, 0)
+	c.config.Provision = func(context.Context, sandbox.CreateOptions, map[string]map[string]string) (sandbox.SandboxRef, error) {
+		return fixtureRef, c.Close()
+	}
+	result, err := c.Run(t.Context(), Text("hi"), nil)
+	assert.ErrorIs(t, err, sandbox.ErrState)
+	assert.Equal(t, fixtureRef, result.Session.Sandbox)
+	_, err = c.Run(t.Context(), Text("again"), nil)
+	assert.ErrorIs(t, err, sandbox.ErrState)
+	assert.NoError(t, c.DeleteSandbox(t.Context(), fixtureRef))
+	assert.Zero(t, p.opened.Load())
+	assert.Equal(t, int32(1), p.deleted.Load())
+}
+
+func TestProvisionFailure(t *testing.T) {
+	for name, cause := range map[string]error{
+		"deadline": context.DeadlineExceeded,
+		"cancel":   context.Canceled,
+		"provider": sandbox.ErrTemporary,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := reusableClient(t, new(fixtureProvider), 0)
+			c.config.Provision = func(context.Context, sandbox.CreateOptions, map[string]map[string]string) (sandbox.SandboxRef, error) {
+				return fixtureRef, cause
+			}
+			result, err := c.Run(t.Context(), Text("hi"), nil)
+			assert.ErrorIs(t, err, cause)
+			assert.Equal(t, fixtureRef, result.Session.Sandbox)
+			if !errors.Is(cause, sandbox.ErrTemporary) {
+				assert.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+			}
+		})
+	}
+	c := reusableClient(t, new(fixtureProvider), 0)
+	req := Text("hi")
+	req.Outbound = externalHeaders("token")
+	_, err := c.Run(t.Context(), req, nil)
+	assert.ErrorIs(t, err, sandbox.ErrUnsupported)
+}
+
+type resumingProvider struct {
+	*fixtureProvider
+	count int
+}
+
+func (p *resumingProvider) ResumeSandbox(context.Context, sandbox.SandboxRef) error {
+	p.count++
+	return nil
+}
+
+func TestSandboxRecovery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state        sandbox.State
+		wake, resume bool
+		want         error
+	}{
+		"failed":                           {state: sandbox.Failed, want: sandbox.ErrState},
+		"new session wakes explicitly":     {state: sandbox.Paused, wake: true},
+		"resumed session wakes explicitly": {state: sandbox.Paused, wake: true, resume: true},
+		"implicit wake":                    {state: sandbox.Paused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &fixtureProvider{status: func(context.Context) (sandbox.Status, error) { return sandbox.Status{State: tc.state}, nil }}
+			waker := &resumingProvider{fixtureProvider: p}
+			var provider Provider = p
+			if tc.wake {
+				provider = waker
+			}
+			c := reusableClient(t, provider, 0)
+			req := Text("hi")
+			if tc.resume {
+				req.Session = &SessionRef{Sandbox: fixtureRef, SessionID: nativeSession}
+			}
+			_, err := c.Run(t.Context(), req, nil)
+			assert.ErrorIs(t, err, tc.want)
+			assert.Equal(t, tc.wake, waker.count == 1)
+		})
+	}
+}
+
+func TestPendingSandbox(t *testing.T) {
+	for name, ready := range map[string]bool{"ready": true, "deadline exceeded": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				checks := 0
+				p := &fixtureProvider{status: func(context.Context) (sandbox.Status, error) {
+					checks++
+					if checks == 2 && ready {
+						return sandbox.Status{State: sandbox.Running}, nil
+					}
+					return sandbox.Status{State: sandbox.Pending}, nil
+				}}
+				c := reusableClient(t, p, 0)
+				running, err := c.recoverSandbox(t.Context(), fixtureRef)
+				assert.Equal(t, ready, running)
+				if ready {
+					assert.NoError(t, err)
+					assert.Equal(t, 2, checks)
+				} else {
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+				}
+			})
+		})
+	}
+}
+
+func TestCancellationTarget(t *testing.T) {
+	c := reusableClient(t, new(fixtureProvider), 0)
+	ref := SessionRef{Sandbox: fixtureRef}
+	first := &activeRun{cancel: func() { t.Fatal("cancelled a pending session") }, done: make(chan struct{})}
+	next := &activeRun{done: make(chan struct{})}
+	require.NoError(t, c.reserve(first, ref))
+	require.NoError(t, c.reserve(next, ref))
+	assert.ErrorIs(t, c.CancelAndWait(t.Context(), ref), sandbox.ErrUnsupported)
+	c.release(first, "", nil)
+	ref.SessionID = nativeSession
+	require.NoError(t, c.reserve(next, ref))
+	other := ref
+	other.Sandbox.ID = "different"
+	assert.ErrorIs(t, c.CancelAndWait(t.Context(), other), sandbox.ErrUnsupported)
+	next.cancel = func() { c.release(next, acp.StopReasonEndTurn, nil) }
+	err := c.CancelAndWait(t.Context(), ref)
+	assert.ErrorIs(t, err, sandbox.ErrState)
+	assert.Equal(t, sandbox.Confirmed, failureOutcome(t, err))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unconfirmed := &activeRun{cancel: cancel, done: make(chan struct{})}
+	require.NoError(t, c.reserve(unconfirmed, ref))
+	err = c.CancelAndWait(ctx, ref)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, sandbox.Unknown, failureOutcome(t, err))
+	c.release(unconfirmed, "", err)
+}
+
+func TestFailureKinds(t *testing.T) {
+	for name, tc := range map[string]struct{ cause, want error }{
+		"classified":   {&sandbox.Error{Kind: sandbox.ErrNotFound}, sandbox.ErrNotFound},
+		"nested":       {&sandbox.Error{Cause: sandbox.ErrState}, sandbox.ErrState},
+		"unclassified": {errors.New("private"), sandbox.ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := launchError(tc.cause)
+			assert.ErrorIs(t, err, tc.want)
+			assert.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+		})
+	}
+	err := protocolError("prompt", sandbox.Unknown, errors.New("private"))
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+	assert.NotContains(t, err.Error(), "private")
+}
+
+func TestObserverFailure(t *testing.T) {
+	for _, kind := range []EventType{SessionUpdate, TurnCompleted} {
+		t.Run(string(kind), func(t *testing.T) {
+			client := reusableClient(t, new(fixtureProvider), time.Minute)
+			result, err := client.Run(t.Context(), Text("hi"), func(e Event) error {
+				if e.Type == kind {
+					return sandbox.ErrConflict
+				}
+				return nil
+			})
+			assert.ErrorIs(t, err, sandbox.ErrConflict)
+			assert.Nil(t, idleSession(t, client, result.Session))
+		})
+	}
+	p := new(peer)
+	usage := &acp.Usage{Meta: acp.Meta{"malformed": json.RawMessage("{")}}
+	_, err := p.complete(Result{}, acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: usage}, nil, false)
+	assert.ErrorIs(t, err, sandbox.ErrState)
+	assert.Equal(t, sandbox.Confirmed, failureOutcome(t, err))
 }

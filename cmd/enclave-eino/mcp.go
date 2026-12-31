@@ -19,52 +19,61 @@ type mcpConnection struct {
 	session *mcp.ClientSession
 }
 
-func promptParts(ctx context.Context, content []acp.ContentBlock, connections []mcpConnection) (string, []schema.MessageInputPart, error) {
-	var builder strings.Builder
-	var parts []schema.MessageInputPart
-	var multimodal bool
-	addText := func(text string) {
-		if text != "" {
-			builder.WriteString(text)
-			parts = append(parts, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: text})
+type promptParts []schema.MessageInputPart
+
+func (p *promptParts) text(value string) {
+	if value != "" {
+		*p = append(*p, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: value})
+	}
+}
+
+func (p *promptParts) resource(items []*mcp.ResourceContents) {
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		p.text(item.Text)
+		switch {
+		case len(item.Blob) == 0:
+			continue
+		case strings.HasPrefix(item.MIMEType, "text/"):
+			p.text(string(item.Blob))
+		default:
+			*p = append(*p, resourcePart(item.MIMEType, base64.StdEncoding.EncodeToString(item.Blob)))
 		}
 	}
+}
+
+func (s *session) userMessage(ctx context.Context, content []acp.ContentBlock) (*schema.Message, error) {
+	var parts promptParts
 	for _, block := range content {
-		if block.Text != nil {
-			addText(block.Text.Text)
-			continue
-		}
-		if block.Image != nil {
-			multimodal = true
+		switch {
+		case block.Text != nil:
+			parts.text(block.Text.Text)
+		case block.Image != nil:
 			parts = append(parts, resourcePart(block.Image.MimeType, block.Image.Data))
-			continue
-		}
-		if block.ResourceLink == nil {
-			return "", nil, errors.New("unsupported prompt content block")
-		}
-		resource, err := readResource(ctx, connections, block.ResourceLink.Uri, block.ResourceLink.Meta)
-		if err != nil {
-			return "", nil, err
-		}
-		for _, item := range resource.Contents {
-			if item == nil {
-				continue
+		case block.ResourceLink != nil:
+			link := block.ResourceLink
+			resource, err := readResource(ctx, s.mcp, link.Uri, link.Meta)
+			if err != nil {
+				return nil, err
 			}
-			addText(item.Text)
-			if len(item.Blob) != 0 {
-				if strings.HasPrefix(item.MIMEType, "text/") {
-					addText(string(item.Blob))
-				} else {
-					multimodal = true
-					parts = append(parts, resourcePart(item.MIMEType, base64.StdEncoding.EncodeToString(item.Blob)))
-				}
-			}
+			parts.resource(resource.Contents)
+		default:
+			return nil, errors.New("unsupported prompt content block")
 		}
 	}
-	if !multimodal {
-		parts = nil
+	if len(parts) == 0 {
+		return nil, nil
 	}
-	return builder.String(), parts, nil
+	var text strings.Builder
+	for _, part := range parts {
+		if part.Type != schema.ChatMessagePartTypeText {
+			return &schema.Message{Role: schema.User, UserInputMultiContent: parts}, nil
+		}
+		text.WriteString(part.Text)
+	}
+	return schema.UserMessage(text.String()), nil
 }
 
 func resourcePart(mimeType, encoded string) schema.MessageInputPart {
@@ -81,11 +90,12 @@ func resourcePart(mimeType, encoded string) schema.MessageInputPart {
 	}
 }
 
+const mcpServerKey = "enclave.dev/mcp-server"
+
 func readResource(ctx context.Context, connections []mcpConnection, uri string, meta acp.Meta) (*mcp.ReadResourceResult, error) {
-	const key = "enclave.dev/mcp-server"
 	var name string
-	if _, specified := meta[key]; specified {
-		if err := meta.Get(key, &name); err != nil || name == "" {
+	if _, specified := meta[mcpServerKey]; specified {
+		if err := meta.Get(mcpServerKey, &name); err != nil || name == "" {
 			return nil, acp.NewInvalidParams(nil)
 		}
 	} else if len(connections) == 1 {
@@ -122,7 +132,7 @@ func newSession(ctx context.Context, cwd string, servers []acp.McpServer) (_ *se
 			return nil, errors.New("unique MCP server names are required")
 		}
 		names[name] = true
-		client := mcp.NewClient(&mcp.Implementation{Name: "enclave-eino", Version: "0.1.0"}, nil)
+		client := mcp.NewClient(&mcp.Implementation{Name: workerName, Version: "0.1.0"}, nil)
 		connected, err := client.Connect(ctx, transport, nil)
 		if err != nil {
 			return nil, err

@@ -1,16 +1,26 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/kelindar/enclave/driver/sprites/internal/sprites"
+	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/qualification/demo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // These examples are compile-checked references. They intentionally have no
@@ -163,3 +173,115 @@ func exampleExisting() (context.Context, *sprites.Client, sandbox.SandboxRef) {
 }
 
 func TestProviderExamples(t *testing.T) { demo.CheckExamples(t, (*sprites.Client)(nil)) }
+
+type step struct{ Stage, Request, Response, Input string }
+
+func TestWalkthrough(t *testing.T) {
+	data, err := os.ReadFile("testdata/walkthrough.json")
+	require.NoError(t, err)
+	var steps []step
+	require.NoError(t, json.Unmarshal(data, &steps))
+	require.NotEmpty(t, steps)
+	t.Run("restore", func(t *testing.T) {
+		assert.NoError(t, runWalkthrough(t, steps, ""))
+	})
+	for _, action := range steps {
+		t.Run(action.Stage, func(t *testing.T) {
+			err := runWalkthrough(t, steps, action.Stage)
+			assert.ErrorContains(t, err, action.Stage)
+			assert.ErrorIs(t, err, sandbox.ErrTemporary)
+		})
+	}
+	for name, entries := range map[string]string{
+		"missing":      "[]",
+		"unidentified": `[{"comment":"before editing the example file"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			last := slices.IndexFunc(steps, func(s step) bool { return s.Stage == "list checkpoints" })
+			require.GreaterOrEqual(t, last, 0)
+			script := slices.Clone(steps[:last+1])
+			script[last].Response = entries
+			assert.ErrorContains(t, runWalkthrough(t, script, ""), "new checkpoint was not found")
+		})
+	}
+}
+
+func runWalkthrough(t *testing.T, steps []step, fail string) error {
+	t.Helper()
+	var requests []conformance.Exchange
+	for _, step := range steps {
+		lookup := conformance.Exchange{Request: "GET /v1/sprites/demo", Response: `{"id":"s1","name":"demo"}`}
+		if step.Stage == fail {
+			lookup.Status = http.StatusServiceUnavailable
+			requests = append(requests, lookup)
+			break
+		}
+		requests = append(requests, lookup)
+		if step.Request == "" {
+			continue
+		}
+		action := conformance.Exchange{Request: step.Request, Response: step.Response}
+		if step.Input != "" {
+			action.Check = func(r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				assert.Equal(t, step.Input, string(body))
+			}
+		}
+		requests = append(requests, action)
+	}
+	endpoint := conformance.Socket(t, func(conn *websocket.Conn, r *http.Request) {
+		if r.URL.Query().Get("stdin") == "true" {
+			echoDuplex(t, conn)
+		}
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{3, 7}))
+	})
+	client, err := sprites.New(sprites.Config{Endpoint: endpoint, HTTPClient: &http.Client{Transport: conformance.HTTP(t, nil, requests...)}})
+	require.NoError(t, err)
+	return walkthrough(t.Context(), client, sandbox.SandboxRef{Provider: "sprites", ID: "s1", Name: "demo"}, sandbox.Status{Native: "running"})
+}
+
+func echoDuplex(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	for range 2 {
+		_, frame, err := conn.ReadMessage()
+		if !assert.NoError(t, err) || !assert.NotEmpty(t, frame) {
+			return
+		}
+		assert.Equal(t, byte(0), frame[0])
+		frame[0] = 1
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, frame))
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte("\x02diagnostic\n")))
+	}
+	_, eof, err := conn.ReadMessage()
+	assert.NoError(t, err)
+	assert.Equal(t, []byte{4}, eof)
+}
+
+func TestDiagnostics(t *testing.T) {
+	t.Setenv("SPRITES_TOKEN", "fixture")
+	_, err := newClient(nil)
+	require.NoError(t, err)
+	for _, code := range []*int{nil, new(1)} {
+		assert.ErrorContains(t, checkExit(sandbox.Result{ExitCode: code}, nil), "exit with code 7")
+	}
+	prev := log.Writer()
+	t.Cleanup(func() { log.SetOutput(prev) })
+	for name, tc := range map[string]struct {
+		err     error
+		visible bool
+	}{
+		"no failure": {},
+		"missing id": {err: &sandbox.Error{}},
+		"secret":     {err: &sandbox.Error{RequestID: "contains-secret"}},
+		"safe":       {err: &sandbox.Error{RequestID: "req-17"}, visible: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			log.SetOutput(&buf)
+			reportRequest(tc.err, "secret")
+			assert.Equal(t, tc.visible, strings.Contains(buf.String(), "req-17"))
+			assert.NotContains(t, buf.String(), "secret")
+		})
+	}
+}

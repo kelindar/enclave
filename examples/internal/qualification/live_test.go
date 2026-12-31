@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -12,9 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,11 +29,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type liveCredentialSource struct{ token agent.Token }
-
-func (s liveCredentialSource) Token(context.Context) (agent.Token, error) { return s.token, nil }
-func staticCredential(value string) liveCredentialSource {
-	return liveCredentialSource{agent.Token{Value: value, ExpiresAt: time.Now().Add(time.Hour)}}
+func staticCredential(value string) fixedSource {
+	return fixedSource{agent.Token{Value: value, ExpiresAt: time.Now().Add(time.Hour)}}
 }
 
 // TestLiveGateway exercises a caller-installed Eino worker and reachable model
@@ -53,10 +47,10 @@ func TestLiveGateway(t *testing.T) {
 	}
 	command := sandbox.Command{Argv: argv, Dir: cwd}
 	config := agent.Config{Cwd: cwd, Launch: agent.EinoLaunch(command), Provision: provision, MinimumTokenValidity: 2 * time.Minute, ProcessIdleTimeout: time.Minute}
-	source := func(prefix string) liveCredentialSource {
+	source := func(prefix string) fixedSource {
 		expiry, err := time.Parse(time.RFC3339, os.Getenv(prefix+"_EXPIRES_AT"))
 		require.NoError(t, err)
-		return liveCredentialSource{agent.Token{Value: os.Getenv(prefix + "_TOKEN"), ExpiresAt: expiry}}
+		return fixedSource{agent.Token{Value: os.Getenv(prefix + "_TOKEN"), ExpiresAt: expiry}}
 	}
 	client, err := agent.New(provider, config)
 	require.NoError(t, err)
@@ -284,24 +278,8 @@ func startEinoGateway(t *testing.T, ctx context.Context, opener sandbox.ProcessO
 
 func uploadEinoBinary(t *testing.T, ctx context.Context, provider sandbox.Provider, ref sandbox.SandboxRef, arch, pkg, remote string) {
 	t.Helper()
-	local := filepath.Join(t.TempDir(), "binary")
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", local, pkg)
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	input, err := os.Open(local)
-	require.NoError(t, err)
-	defer input.Close()
-	compressed, err := os.CreateTemp(t.TempDir(), "binary-*.gz")
-	require.NoError(t, err)
-	defer compressed.Close()
-	writer := gzip.NewWriter(compressed)
-	_, err = io.Copy(writer, input)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	_, err = compressed.Seek(0, io.SeekStart)
-	require.NoError(t, err)
-	require.NoError(t, provider.WriteFile(ctx, ref, remote+".gz", compressed), "upload %s", pkg)
+	err := buildWorker(ctx, arch, pkg, func(r io.Reader) error { return provider.WriteFile(ctx, ref, remote+".gz", r) })
+	require.NoError(t, err, "upload %s", pkg)
 	runEinoSetup(t, ctx, provider, ref, "gzip", "-d", remote+".gz")
 	runEinoSetup(t, ctx, provider, ref, "chmod", "700", remote)
 }

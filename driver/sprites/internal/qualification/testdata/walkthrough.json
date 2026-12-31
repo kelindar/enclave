@@ -1,0 +1,11 @@
+[
+  {"stage":"verify raw process"},
+  {"stage":"write original file","request":"PUT /v1/sprites/demo/fs/write?path=%2Fhome%2Fsprite%2Fenclave-example.txt","input":"original file contents\n"},
+  {"stage":"stream command"},
+  {"stage":"create checkpoint","request":"POST /v1/sprites/demo/checkpoint","response":"{\"type\":\"complete\"}"},
+  {"stage":"list checkpoints","request":"GET /v1/sprites/demo/checkpoints","response":"[{\"id\":\"v7\",\"comment\":\"before editing the example file\"}]"},
+  {"stage":"overwrite file","request":"PUT /v1/sprites/demo/fs/write?path=%2Fhome%2Fsprite%2Fenclave-example.txt","input":"edited after checkpoint\n"},
+  {"stage":"check edited file","request":"GET /v1/sprites/demo/fs/read?path=%2Fhome%2Fsprite%2Fenclave-example.txt","response":"edited after checkpoint\n"},
+  {"stage":"restore checkpoint","request":"POST /v1/sprites/demo/checkpoints/v7/restore","response":"{\"type\":\"complete\"}"},
+  {"stage":"check restored file","request":"GET /v1/sprites/demo/fs/read?path=%2Fhome%2Fsprite%2Fenclave-example.txt","response":"original file contents\n"}
+]

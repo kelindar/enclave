@@ -11,6 +11,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -471,4 +472,121 @@ func TestRotationExitConfirmation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReuseIdentity(t *testing.T) {
+	p := &immutableFixture{fixtureProvider: new(fixtureProvider)}
+	c := reusableClient(t, p, time.Minute)
+	req := Text("hi")
+	req.Model.Auth.Delivery = External
+	key, err := c.sessionKey(req, resolvedCredentials{})
+	require.NoError(t, err)
+	c.config.Launch.Eino = true
+	eino, err := c.sessionKey(req, resolvedCredentials{})
+	require.NoError(t, err)
+	assert.NotEqual(t, key, eino)
+	assert.Equal(t, p.opened.Load(), int32(0))
+
+	req = Text("hi")
+	http := &acp.McpServerHttpInline{Name: "web", Url: "https://gateway", Meta: acp.Meta{"bad": json.RawMessage("{")}}
+	req.MCPServers = []MCPServer{{Server: acp.McpServer{Http: http}}}
+	_, err = c.Run(t.Context(), req, nil)
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	assert.Zero(t, p.opened.Load())
+}
+
+func TestStaleSession(t *testing.T) {
+	for _, reason := range []string{"expired", "offline"} {
+		t.Run(reason, func(t *testing.T) {
+			c := reusableClient(t, new(fixtureProvider), time.Hour)
+			result, err := c.Run(t.Context(), Text("hi"), nil)
+			require.NoError(t, err)
+			ref := result.Session
+			entry := idleSession(t, c, ref)
+			require.NotNil(t, entry)
+			s := c.takeSession(ref, &entry.key)
+			require.NotNil(t, s)
+			assert.False(t, c.keepSession(ref, s, resolvedCredentials{expiresAt: time.Now().Add(-time.Second)}))
+			deadline := time.Now()
+			if reason == "offline" {
+				require.NoError(t, s.process.Close())
+				<-s.conn.Done()
+				deadline = entry.deadline
+				assert.False(t, c.keepSession(ref, s, resolvedCredentials{}))
+				_, err = s.run(t.Context(), acp.PromptRequest{}, result, resolvedCredentials{}, activePeer(t))
+				assert.ErrorIs(t, err, sandbox.ErrTemporary)
+			}
+
+			// Model a turn arriving before the idle watcher has seen expiry or EOF.
+			c.mu.Lock()
+			c.idle[ref] = &idleEntry{liveSession: s, deadline: deadline, detached: make(chan struct{})}
+			c.mu.Unlock()
+			assert.Nil(t, c.takeSession(ref, &s.key))
+			assert.Nil(t, idleSession(t, c, ref))
+		})
+	}
+}
+
+func TestClosedCache(t *testing.T) {
+	c := reusableClient(t, new(fixtureProvider), time.Minute)
+	result, err := c.Run(t.Context(), Text("hi"), nil)
+	require.NoError(t, err)
+	ref := result.Session
+	entry := idleSession(t, c, ref)
+	require.NotNil(t, entry)
+	s := c.takeSession(ref, &entry.key)
+	require.NotNil(t, s)
+	defer s.close(true)
+	require.NoError(t, c.Close())
+	assert.False(t, c.keepSession(ref, s, resolvedCredentials{}))
+	assert.ErrorIs(t, c.prepareHeaderUpdate(&activeRun{}, fixtureRef, [32]byte{}), sandbox.ErrState)
+}
+
+func TestSandboxIsolation(t *testing.T) {
+	p := &headerFixtureProvider{fixtureProvider: new(fixtureProvider)}
+	c := sharedSandboxClient(t, p)
+	other := fixtureRef
+	other.ID = "unrelated"
+	result, err := c.Run(t.Context(), sharedRequest("kept", &other), nil)
+	require.NoError(t, err)
+	original := idleSession(t, c, result.Session)
+	require.NotNil(t, original)
+
+	active := &activeRun{done: make(chan struct{})}
+	require.NoError(t, c.reserve(active, SessionRef{Sandbox: other, SessionID: "busy"}))
+	defer c.release(active, "", nil)
+	req := sharedRequest("fresh", &fixtureRef)
+	req.Outbound = externalHeaders("replacement")
+	_, err = c.Run(t.Context(), req, nil)
+	require.NoError(t, err)
+	assert.Same(t, original, idleSession(t, c, result.Session))
+	require.NoError(t, c.DeleteSandbox(t.Context(), fixtureRef))
+	assert.Same(t, original, idleSession(t, c, result.Session))
+	assert.True(t, original.healthy())
+	c.mu.Lock()
+	_, tracked := c.processes[original.retirement]
+	c.mu.Unlock()
+	assert.True(t, tracked)
+}
+
+type failedClose struct{ sandbox.Process }
+
+func (p failedClose) Close() error {
+	return errors.Join(p.Process.Close(), sandbox.ErrUnknown)
+}
+
+func TestRotationCloseError(t *testing.T) {
+	p := &headerFixtureProvider{fixtureProvider: &fixtureProvider{wrap: func(process sandbox.Process) sandbox.Process {
+		return failedClose{process}
+	}}}
+	c := reusableClient(t, p, time.Hour)
+	result, err := c.Run(t.Context(), Text("hi"), nil)
+	require.NoError(t, err)
+	req := Text("again")
+	req.Session = &result.Session
+	req.Outbound = externalHeaders("replacement")
+	_, err = c.Run(t.Context(), req, nil)
+	assert.ErrorIs(t, err, sandbox.ErrTemporary)
+	assert.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
+	assert.Zero(t, p.updates)
 }

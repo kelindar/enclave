@@ -1,12 +1,13 @@
 package demo
 
 import (
+	"embed"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"path/filepath"
+	"io/fs"
+	"os"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -14,13 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+//go:embed run_example.go process.go
+var walkthrough embed.FS
+
 // CheckExamples checks the native client against the driver's own recipes and shared lifecycle walkthrough.
 func CheckExamples(t *testing.T, client any) {
 	t.Helper()
-	_, source, _, ok := runtime.Caller(0)
-	require.True(t, ok)
-	shared := exampleCalls(t, filepath.Dir(source))
-	calls := exampleCalls(t, ".")
+	shared := exampleCalls(t, walkthrough)
+	calls := exampleCalls(t, os.DirFS("."))
 	typ := reflect.TypeOf(client)
 	for i := range typ.NumMethod() {
 		name := typ.Method(i).Name
@@ -28,18 +30,20 @@ func CheckExamples(t *testing.T, client any) {
 	}
 }
 
-func exampleCalls(t *testing.T, dir string) map[string]bool {
+func exampleCalls(t *testing.T, dir fs.FS) map[string]bool {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	files, err := fs.Glob(dir, "*.go")
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	calls := map[string]bool{}
 	fset := token.NewFileSet()
 	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") && filepath.Base(file) != "demo_main_test.go" {
+		if strings.HasSuffix(file, "_test.go") && file != "demo_main_test.go" {
 			continue
 		}
-		source, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		data, err := fs.ReadFile(dir, file)
+		require.NoError(t, err)
+		source, err := parser.ParseFile(fset, file, data, parser.SkipObjectResolution)
 		require.NoError(t, err)
 		for node := range ast.Preorder(source) {
 			if call, ok := node.(*ast.CallExpr); ok {

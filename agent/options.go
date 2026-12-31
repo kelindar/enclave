@@ -19,6 +19,28 @@ type options struct {
 	req     runner.Request
 }
 
+func (o *options) configureLaunch() error {
+	m := &o.req.Model
+	switch {
+	case o.generic:
+	case m.Name != "" && m.BaseURL == "" && m.Auth == (runner.EndpointCredential{}):
+		// A name alone selects a model on the worker's existing endpoint.
+		o.cmd.Env = map[string]string{"ENCLAVE_MODEL_NAME": m.Name}
+		m.Name = ""
+	case runner.ValidateEino(*m) != nil:
+		return driver.Invalid("configure model name and endpoint")
+	}
+	if err := driver.ValidateCommand(o.cmd); err != nil {
+		return err
+	}
+	launch, err := runner.WorkerLaunch(o.cmd, o.req, o.generic)
+	if err != nil {
+		return err
+	}
+	o.client.Cwd, o.client.Launch = o.cmd.Dir, launch
+	return nil
+}
+
 // WithDir sets the worker's working directory (default /tmp).
 func WithDir(dir string) Option { return func(o *options) { o.cmd.Dir = dir } }
 

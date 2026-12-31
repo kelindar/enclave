@@ -23,8 +23,8 @@ func localHandlers(ctx context.Context, cwd string, enabled []string) ([]adk.Cha
 	if len(enabled) == 0 {
 		return nil, nil
 	}
-	filesystemEnabled := slices.Contains(enabled, "filesystem")
-	shellEnabled := slices.Contains(enabled, "shell")
+	filesystemEnabled := slices.Contains(enabled, fileTools)
+	shellEnabled := slices.Contains(enabled, shellTools)
 
 	backend, err := localbackend.NewBackend(ctx, &localbackend.Config{})
 	if err != nil {
@@ -52,7 +52,7 @@ func localHandlers(ctx context.Context, cwd string, enabled []string) ([]adk.Cha
 		}
 		handlers = append(handlers, handler)
 	}
-	if slices.Contains(enabled, "skills") {
+	if slices.Contains(enabled, skillTools) {
 		skillBackend, err := skill.NewBackendFromFilesystem(ctx, &skill.BackendFromFilesystemConfig{
 			Backend: backend,
 			BaseDir: filepath.Join(cwd, "skills"),

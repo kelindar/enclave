@@ -23,8 +23,13 @@ func TestOffline(t *testing.T) {
 		assert.Equal(t, "build", r.Header.Get("Idempotency-Key"))
 		_, _ = w.Write([]byte(`{"id":"sbx_1","status":"running"}`))
 	})
-	p := munito.New("key", munito.WithEndpoint("https://fixture.example"), munito.WithTemplate("go"), munito.WithOffline(), munito.WithPersistent())
+	p := munito.New("key", munito.WithHTTPClient(&http.Client{}), munito.WithEndpoint("https://fixture.example"), munito.WithTemplate("go"), munito.WithOffline(), munito.WithPersistent())
 	ref, err := driver.Create(t.Context(), p, "build")
 	require.NoError(t, err)
 	require.Equal(t, "sbx_1", ref.ID)
+}
+
+func TestNilOption(t *testing.T) {
+	_, err := driver.Bind(munito.New("key", nil))
+	require.ErrorIs(t, err, driver.ErrInvalid)
 }
