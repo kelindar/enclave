@@ -76,6 +76,7 @@ func socketFixture(t *testing.T, serve func(*websocket.Conn, *http.Request)) *Cl
 
 func TestTerminalFrames(t *testing.T) {
 	client := socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.Equal(t, "2026-12-01", r.Header.Get("Sprites-Api-Version"))
 		assert.Equal(t, "/v1/sprites/sprite-1/exec", r.URL.Path)
 		assert.Equal(t, "true", r.URL.Query().Get("tty"))
 		var resize struct {
@@ -417,6 +418,6 @@ func TestHandshake(t *testing.T) {
 	}
 	_, err := c.Exec(t.Context(), testRef(), cmd)
 	assert.ErrorIs(t, err, sandbox.ErrAuth)
-	_, err = c.ExecHTTPStream(t.Context(), testRef(), sandbox.Command{}, nil, nil)
+	_, err = c.ExecStream(t.Context(), testRef(), sandbox.Command{}, nil, nil)
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }

@@ -2,6 +2,12 @@
 
 The caller writes, authenticates, and deploys the Worker. The Go client uses `/v1` with the fixtures while the protocol remains a draft.
 
+With `enclave.WithSandboxIdleTimeout`, the client checks for `inactivity` during
+creation and posts the timeout after a successful PUT. The example Worker
+uses a fixed five-minute timeout and omits this capability. A bridge that
+advertises it must [reapply the timeout](https://developers.cloudflare.com/containers/api/durable-object-container/)
+when its Durable Object restarts with a running container.
+
 | Method and route | Request and response |
 |---|---|
 | `GET /v1/capabilities` | JSON object containing integer `version` equal to 1 and a list of optional `operations`. |

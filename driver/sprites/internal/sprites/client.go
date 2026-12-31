@@ -2,7 +2,6 @@
 package sprites
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -29,6 +28,7 @@ const (
 	provider       = "sprites"
 	defaultBaseURL = "https://api.sprites.dev"
 	defaultTimeout = 30 * time.Second
+	apiVersion     = "2026-12-01"
 )
 
 // Config holds credentials and transport settings. Most callers set Token alone.
@@ -117,13 +117,23 @@ var _ sandbox.Streamer = (*Client)(nil)
 // Create uses RequestID as the Sprite name. Persist a fresh name before each
 // creation so ResolveName can reconcile an ambiguous response.
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
+	return c.CreateWithIdleTimeout(ctx, opts, 0)
+}
+
+// CreateWithIdleTimeout creates a Sprite with an optional idle timeout. A zero
+// timeout keeps the provider default; non-zero values must be whole
+// milliseconds between ten seconds and twenty-four hours.
+func (c *Client) CreateWithIdleTimeout(ctx context.Context, opts sandbox.CreateOptions, timeout time.Duration) (sandbox.SandboxRef, error) {
 	name := strings.TrimSpace(opts.RequestID)
-	if !validName(name) {
+	if !validName(name) || !validIdleTimeout(timeout) {
 		return sandbox.SandboxRef{}, httpwire.Invalid("create Sprite")
 	}
 
 	recovery := sandbox.SandboxRef{Provider: provider, Name: name}
-	body := map[string]string{"name": name}
+	body := map[string]any{"name": name}
+	if timeout != 0 {
+		body["config"] = map[string]int64{"idle_timeout_ms": timeout.Milliseconds()}
+	}
 	resp, err := c.requestJSON(ctx, http.MethodPost, route{Path: "/v1/sprites"}, body, "encode Sprite create")
 	var sprite spriteResource
 	if err := decodeResponse(resp, err, &sprite, "decode Sprite create response"); err != nil {
@@ -169,27 +179,6 @@ func (c *Client) Exec(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.C
 	return execwire.Collect(ctx, c, ref, cmd)
 }
 
-// ExecHTTPStream uses Fly's non-TTY HTTP stream. Its unescaped frame markers
-// (0x01 stdout, 0x02 stderr, 0x03 exit) can be confused with output bytes.
-// ExecStream uses WebSocket frame boundaries to preserve binary output.
-func (c *Client) ExecHTTPStream(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command, stdout, stderr io.Writer) (sandbox.Result, error) {
-	stdout, stderr = cmp.Or(stdout, io.Discard), cmp.Or(stderr, io.Discard)
-
-	target := c.verifyRoute(ctx, ref, execRoute(ref, cmd, false, false), "exec Sprite")
-	resp, err := c.request(ctx, http.MethodPost, target, "application/octet-stream", nil)
-	if err != nil {
-		return sandbox.Result{}, err
-	}
-	defer resp.Body.Close()
-
-	result, err := decodeExec(resp.Body, stdout, stderr, resp.Header.Get("X-Exit-Code"))
-	var apiErr *sandbox.Error
-	if errors.As(err, &apiErr) {
-		apiErr.RequestID = responseRequestID(resp)
-	}
-	return result, err
-}
-
 func execRoute(ref sandbox.SandboxRef, cmd sandbox.Command, tty, stdin bool) route {
 	target := (route{Path: "/exec", Err: validateRef(ref)}).Check(sandbox.ValidateCommand(cmd))
 	if target.Err == nil {
@@ -200,14 +189,36 @@ func execRoute(ref sandbox.SandboxRef, cmd sandbox.Command, tty, stdin bool) rou
 
 func (c *Client) ReadFile(ctx context.Context, ref sandbox.SandboxRef, file string, dst io.Writer) error {
 	const op = "read Sprite file"
-	target := fileRoute(ref, file, "/fs/read", dst != nil, op)
-	resp, err := c.request(ctx, http.MethodGet, c.verifyRoute(ctx, ref, target, op), "", nil)
-	return httpwire.CopyReply(resp, err, dst, &sandbox.Error{Op: op, Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: responseRequestID(resp)})
+	if dst == nil || !validPath(file) {
+		return httpwire.Invalid(op)
+	}
+	// Sprites 2 only exposes file reads through exec. Keep the path a literal argument.
+	if file == "-" {
+		file = "./-"
+	}
+	var stderr execwire.Capture
+	result, err := c.ExecStream(ctx, ref, sandbox.Command{Argv: []string{"cat", "--", file}}, dst, &stderr)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode == nil {
+		return &sandbox.Error{Op: op, Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown}
+	}
+	if *result.ExitCode == 0 {
+		return nil
+	}
+	message := strings.TrimSpace(string(stderr.Bytes()))
+	kind := sandbox.ErrExit
+	if strings.HasSuffix(message, ": No such file or directory") {
+		kind = sandbox.ErrNotFound
+	}
+	return &sandbox.Error{Op: op, Kind: kind, Outcome: sandbox.Rejected, Cause: errors.New(message)}
 }
 
 func (c *Client) WriteFile(ctx context.Context, ref sandbox.SandboxRef, file string, src io.Reader) error {
 	const op = "write Sprite file"
-	target := fileRoute(ref, file, "/fs/write", src != nil, op)
+	target := (route{Path: "/fs/write", Err: validateRef(ref)}).
+		RejectIf(src == nil || !validPath(file), op, "").WithQuery(url.Values{"path": {file}})
 	resp, err := c.request(ctx, http.MethodPut, c.verifyRoute(ctx, ref, target, op), "application/octet-stream", src)
 	if err != nil {
 		return err
@@ -216,11 +227,6 @@ func (c *Client) WriteFile(ctx context.Context, ref sandbox.SandboxRef, file str
 	// Drain it so the transport can reuse the connection; malformed metadata is
 	// not treated as a write failure after the provider accepted the bytes.
 	return drainSpritesResponse(resp, "complete Sprite file write")
-}
-
-func fileRoute(ref sandbox.SandboxRef, file, path string, hasIO bool, op string) route {
-	return (route{Path: path, Err: validateRef(ref)}).RejectIf(!hasIO || !validPath(file), op, "").
-		WithQuery(url.Values{"path": {file}})
 }
 
 // Checkpoint captures a filesystem state for rewinding an existing Sprite.
@@ -234,12 +240,6 @@ type Checkpoint struct {
 	SourceID   string   `json:"source_id,omitempty"`
 }
 
-type CheckpointListOptions struct {
-	IncludeAuto      bool
-	IncludeUnhealthy bool
-	History          string
-}
-
 // ProgressEvent is one line from the checkpoint/restore NDJSON stream.
 type ProgressEvent struct {
 	Time  string `json:"time"`
@@ -249,13 +249,9 @@ type ProgressEvent struct {
 	Error string `json:"error,omitempty"`
 }
 
-func (c *Client) ListCheckpoints(ctx context.Context, ref sandbox.SandboxRef, opts CheckpointListOptions) ([]Checkpoint, error) {
-	q := url.Values{}
-	httpwire.SetQueryFlag(q, "includeAuto", opts.IncludeAuto)
-	httpwire.SetQueryFlag(q, "includeUnhealthy", opts.IncludeUnhealthy)
-	httpwire.SetQueryValue(q, "history", opts.History)
+func (c *Client) ListCheckpoints(ctx context.Context, ref sandbox.SandboxRef) ([]Checkpoint, error) {
 	var checkpoints []Checkpoint
-	if err := c.jsonCall(ctx, ref, http.MethodGet, route{Path: "/checkpoints" + httpwire.QuerySuffix(q)}, nil, "Sprite checkpoints", &checkpoints); err != nil {
+	if err := c.jsonCall(ctx, ref, http.MethodGet, route{Path: "/checkpoints"}, nil, "Sprite checkpoints", &checkpoints); err != nil {
 		return nil, err
 	}
 	return checkpoints, nil
@@ -310,9 +306,9 @@ func (c *Client) ListSessions(ctx context.Context, ref sandbox.SandboxRef) ([]Se
 func (c *Client) KillSession(ctx context.Context, ref sandbox.SandboxRef, id, signal string) ([]ProgressEvent, error) {
 	const op = "kill Sprite session"
 	target := resourceRoute(ref, "/exec/", id, op).Append("/kill")
-	q := url.Values{}
-	httpwire.SetQueryValue(q, "signal", signal)
-	return c.progress(ctx, ref, target.WithQuery(q), nil, op)
+	return c.progress(ctx, ref, target, struct {
+		Signal string `json:"signal,omitempty"`
+	}{signal}, op)
 }
 
 func resourceRoute(ref sandbox.SandboxRef, collection, id, op string) route {
@@ -380,12 +376,16 @@ func (c *Client) request(ctx context.Context, method string, target route, conte
 
 func (c *Client) send(ctx context.Context, client *http.Client, method string, target route, contentType string, body io.Reader, op string) (*http.Response, error) {
 	target.Path = c.endpoint + target.Path
-	return httpwire.Send(ctx, client, method, target, body, httpwire.RequestHeaders{ContentType: contentType, BearerToken: c.token, Authenticate: c.auth}, httpwire.ResponsePolicy{
+	return httpwire.Send(ctx, client, method, target, body, httpwire.RequestHeaders{Values: versionHeaders(), ContentType: contentType, BearerToken: c.token, Authenticate: c.auth}, httpwire.ResponsePolicy{
 		Operation: op, TransportOperation: op + " (no HTTP response)", ReadFailureOutcome: sandbox.Rejected,
 		Rejection: func(req *http.Request, resp *http.Response) error {
 			return responseError(op, resp, req.Method != http.MethodGet)
 		},
 	})
+}
+
+func versionHeaders() http.Header {
+	return http.Header{"Sprites-Api-Version": []string{apiVersion}}
 }
 
 func responseError(op string, resp *http.Response, mutation bool) error {
@@ -432,43 +432,6 @@ func decodeResponse(resp *http.Response, err error, dst any, op string) error {
 	return httpwire.DecodeJSONReply(resp, err, dst, failure, httpwire.JSONReplyOptions{Limit: new(int64(1 << 20))})
 }
 
-func decodeExec(body io.Reader, stdout, stderr io.Writer, headerExit string) (sandbox.Result, error) {
-	// Unframed output before the first tag belongs to stdout.
-	output := stdout
-	reader := bufio.NewReaderSize(body, 32<<10)
-	var payload [1]byte
-	for {
-		b, err := reader.ReadByte()
-		if err != nil {
-			if err == io.EOF {
-				if code, parseErr := strconv.Atoi(headerExit); parseErr == nil {
-					return sandbox.Result{ExitCode: &code}, nil
-				}
-				err = io.ErrUnexpectedEOF
-			}
-			return sandbox.Result{}, terminalWireError("read Sprite command output", err)
-		}
-		switch b {
-		case 1:
-			output = stdout
-		case 2:
-			output = stderr
-		case 3:
-			value, err := reader.ReadByte()
-			// The provider can end a successful stream with only the exit tag.
-			if err != nil && err != io.EOF {
-				return sandbox.Result{}, terminalWireError("read Sprite command output", err)
-			}
-			return sandbox.Result{ExitCode: new(int(value))}, nil
-		default:
-			payload[0] = b
-			if err := execwire.Write(output, payload[:]); err != nil {
-				return sandbox.Result{}, terminalWireError("write Sprite command output", err)
-			}
-		}
-	}
-}
-
 func readProgress(resp *http.Response) ([]ProgressEvent, error) {
 	var events []ProgressEvent
 	read := execwire.NDJSON(io.LimitReader(resp.Body, 8<<20), 1<<20)
@@ -512,6 +475,10 @@ func validName(name string) bool {
 
 func validPath(path string) bool {
 	return strings.TrimSpace(path) != "" && !strings.ContainsRune(path, 0)
+}
+
+func validIdleTimeout(timeout time.Duration) bool {
+	return timeout == 0 || timeout >= 10*time.Second && timeout <= 24*time.Hour && timeout%time.Millisecond == 0
 }
 
 func execQuery(cmd sandbox.Command, tty, stdin bool) url.Values {

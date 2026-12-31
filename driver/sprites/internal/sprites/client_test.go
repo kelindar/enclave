@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -21,7 +20,7 @@ import (
 )
 
 func spriteTransport(t *testing.T, exchanges ...conformance.Exchange) conformance.Transport {
-	return conformance.HTTP(t, http.Header{"Authorization": {"Bearer secret"}}, exchanges...)
+	return conformance.HTTP(t, http.Header{"Authorization": {"Bearer secret"}, "Sprites-Api-Version": {"2026-12-01"}}, exchanges...)
 }
 
 func spriteRoutes(t *testing.T, exchanges ...conformance.Exchange) *Client {
@@ -69,6 +68,24 @@ func TestReferenceAcrossClients(t *testing.T) {
 	status, err := second.Status(t.Context(), saved)
 	require.NoError(t, err)
 	assert.Equal(t, sandbox.Status{State: sandbox.Stopped, Native: "cold"}, status)
+}
+
+func TestIdleTimeout(t *testing.T) {
+	opts := sandbox.CreateOptions{RequestID: "sprite-1"}
+	for d, ms := range map[time.Duration]string{
+		10 * time.Second: "10000", 20 * time.Minute: "1200000", 24 * time.Hour: "86400000",
+	} {
+		reply := createReply(spriteRecord(opts.RequestID, "running"))
+		reply.JSON = `{"name":"sprite-1","config":{"idle_timeout_ms":` + ms + `}}`
+		ref, err := spriteRoutes(t, reply).CreateWithIdleTimeout(t.Context(), opts, d)
+		require.NoError(t, err)
+		assert.Equal(t, testRef(), ref)
+	}
+	for _, d := range []time.Duration{9 * time.Second, 10*time.Second + 1, 24*time.Hour + time.Millisecond} {
+		ref, err := spriteRoutes(t).CreateWithIdleTimeout(t.Context(), opts, d)
+		assert.ErrorIs(t, err, sandbox.ErrInvalid)
+		assert.Empty(t, ref)
+	}
 }
 
 func TestCreateRecovery(t *testing.T) {
@@ -123,36 +140,9 @@ func TestStatusAndDelete(t *testing.T) {
 	assert.ErrorIs(t, client.Delete(t.Context(), testRef()), sandbox.ErrStale)
 }
 
-func TestExecHTTP(t *testing.T) {
-	t.Run("frames", func(t *testing.T) {
-		const body = "\x01out\n\x02err\n\x03\x07"
-		client := spriteRoutes(t, lookupReply("sprite-1"), conformance.Exchange{
-			Request:  "POST /v1/sprites/sprite-1/exec?cmd=sh&cmd=-c&cmd=echo+out&dir=%2Fwork&env=A%3Dfirst&env=Z%3Dlast&path=sh&stdin=false",
-			Response: body,
-		})
-		var stdout, stderr bytes.Buffer
-		command := sandbox.Command{Argv: []string{"sh", "-c", "echo out"}, Dir: "/work", Env: map[string]string{"Z": "last", "A": "first"}}
-		result, err := client.ExecHTTPStream(t.Context(), testRef(), command, &stdout, &stderr)
-		require.NoError(t, err)
-		require.Equal(t, new(7), result.ExitCode)
-		assert.Equal(t, "out\n", stdout.String())
-		assert.Equal(t, "err\n", stderr.String())
-	})
-	client := spriteRoutes(t, lookupReply("sprite-1"), conformance.Exchange{
-		Request: "POST /v1/sprites/sprite-1/exec?cmd=echo&path=echo&stdin=false", Response: "\x01partial",
-	})
-	var stdout bytes.Buffer
-	result, err := client.ExecHTTPStream(t.Context(), testRef(), sandbox.Command{Argv: []string{"echo"}}, &stdout, nil)
-	assert.ErrorIs(t, err, sandbox.ErrUnknown)
-	assert.Nil(t, result.ExitCode)
-	assert.Equal(t, "partial", stdout.String())
-}
-
 func TestFilesBinary(t *testing.T) {
 	payload := []byte{0xff, 0, 0xfe}
 	client := spriteRoutes(t,
-		lookupReply("sprite-1"),
-		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/fs/read?path=%2Ftmp%2Fblob", Response: "\x00\xff\x01"},
 		lookupReply("sprite-1"),
 		conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/fs/write?path=%2Ftmp%2Fblob", Response: `{"path":"/tmp/blob","size":3}`, Check: func(req *http.Request) {
 			got, err := io.ReadAll(req.Body)
@@ -160,8 +150,27 @@ func TestFilesBinary(t *testing.T) {
 			assert.Equal(t, payload, got)
 		}},
 	)
-	assert.Equal(t, []byte{0, 0xff, 1}, conformance.ReadContents(t, t.Context(), client.ReadFile, testRef(), "/tmp/blob"))
+	reader := socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.Equal(t, []string{"cat", "--", "/tmp/blob"}, r.URL.Query()["cmd"])
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{1, 0, 0xff, 1}))
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{3, 0}))
+	})
+	assert.Equal(t, []byte{0, 0xff, 1}, conformance.ReadContents(t, t.Context(), reader.ReadFile, testRef(), "/tmp/blob"))
 	require.NoError(t, client.WriteFile(t.Context(), testRef(), "/tmp/blob", bytes.NewReader(payload)))
+}
+
+func TestReadErrors(t *testing.T) {
+	ctx, ref := t.Context(), testRef()
+	c := spriteRoutes(t, lookupReply("replacement"))
+	assert.ErrorIs(t, c.ReadFile(ctx, ref, "", io.Discard), sandbox.ErrInvalid)
+	assert.ErrorIs(t, c.ReadFile(ctx, ref, "file", nil), sandbox.ErrInvalid)
+	assert.ErrorIs(t, c.ReadFile(ctx, ref, "file", io.Discard), sandbox.ErrStale)
+	c = socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.Equal(t, []string{"cat", "--", "./-"}, r.URL.Query()["cmd"])
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte("\x02cat: ./-: No such file or directory\n")))
+		assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{3, 1}))
+	})
+	assert.ErrorIs(t, c.ReadFile(ctx, ref, "-", io.Discard), sandbox.ErrNotFound)
 }
 
 func TestCheckpointRestore(t *testing.T) {
@@ -300,40 +309,14 @@ func TestNames(t *testing.T) {
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }
 
-func TestHTTPExit(t *testing.T) {
-	errReader := iotest.ErrReader(io.ErrClosedPipe)
-	for name, tc := range map[string]struct {
-		reader io.Reader
-		header string
-		code   *int
-		want   error
-	}{
-		"exit header": {strings.NewReader("abc"), "8", new(8), nil},
-		"exit tag":    {strings.NewReader("\x03"), "", new(0), nil},
-		"body read":   {errReader, "", nil, io.ErrClosedPipe},
-		"exit read":   {io.MultiReader(strings.NewReader("\x03"), errReader), "", nil, io.ErrClosedPipe},
-	} {
-		t.Run(name, func(t *testing.T) {
-			result, err := decodeExec(tc.reader, io.Discard, io.Discard, tc.header)
-			assert.Equal(t, tc.code, result.ExitCode)
-			assert.ErrorIs(t, err, tc.want)
-		})
-	}
-	r, w := io.Pipe()
-	require.NoError(t, r.Close())
-	_, err := decodeExec(strings.NewReader("x"), w, nil, "")
-	assert.ErrorIs(t, err, io.ErrClosedPipe)
-	assert.NoError(t, w.Close())
-}
-
 func TestProgress(t *testing.T) {
 	ctx, ref := t.Context(), testRef()
 	c := verifiedRoutes(t,
 		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/checkpoints", Response: `[{"id":"v1"}]`},
 		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/checkpoints/v1", Response: `{"id":"v1"}`},
 		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/checkpoint", JSON: `{"comment":"before"}`, Response: `{"type":"complete"}`},
-		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/exec/s1/kill?signal=TERM", Response: `{"type":"complete"}`})
-	checkpoints, err := c.ListCheckpoints(ctx, ref, CheckpointListOptions{})
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/exec/s1/kill", JSON: `{"signal":"TERM"}`, Response: `{"type":"complete"}`})
+	checkpoints, err := c.ListCheckpoints(ctx, ref)
 	require.NoError(t, err)
 	assert.Equal(t, []Checkpoint{{ID: "v1"}}, checkpoints)
 	checkpoint, err := c.GetCheckpoint(ctx, ref, "v1")
@@ -391,7 +374,7 @@ func TestPartialLists(t *testing.T) {
 	c := verifiedRoutes(t,
 		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/checkpoints", Response: `[{"id":"a"},42]`},
 		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services", Response: `[{"name":"a"},42]`})
-	checkpoints, err := c.ListCheckpoints(ctx, ref, CheckpointListOptions{})
+	checkpoints, err := c.ListCheckpoints(ctx, ref)
 	assert.ErrorIs(t, err, sandbox.ErrUnknown)
 	assert.Nil(t, checkpoints)
 	services, err := c.ListServices(ctx, ref)

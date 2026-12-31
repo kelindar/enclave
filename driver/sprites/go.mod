@@ -6,7 +6,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/kelindar/enclave v0.3.1
 	github.com/stretchr/testify v1.12.1
-	github.com/superfly/sprites-go v0.2.3
+	github.com/superfly/sprites-go v0.3.5
 )
 
 require (

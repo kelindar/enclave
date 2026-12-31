@@ -4,7 +4,6 @@ import (
 	"io"
 	"testing"
 	"testing/iotest"
-	"time"
 
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
@@ -14,20 +13,15 @@ import (
 
 func TestServiceNative(t *testing.T) {
 	client := spriteRoutes(t, lookupReply("sprite-1"), conformance.Exchange{
-		Request: "POST /v1/sprites/sprite-1/services/web/start?duration=2s",
-		Response: `{"type":"started","timestamp":1}
-{"type":"stdout","data":"ready","timestamp":2}
-{"type":"complete","timestamp":3}
-`,
+		Request:  "POST /v1/sprites/sprite-1/services/web/start",
+		Response: `{"type":"service","action":"start","name":"web"}`,
 	})
-	stream, err := client.StartService(t.Context(), testRef(), "web", ServiceActionOptions{Duration: 2 * time.Second})
+	stream, err := client.StartService(t.Context(), testRef(), "web")
 	require.NoError(t, err)
 	defer stream.Close()
-	for _, want := range []ServiceLogEvent{{Type: "started", Timestamp: 1}, {Type: "stdout", Data: "ready", Timestamp: 2}, {Type: "complete", Timestamp: 3}} {
-		event, err := stream.Next()
-		require.NoError(t, err)
-		assert.Equal(t, &want, event)
-	}
+	event, err := stream.Next()
+	require.NoError(t, err)
+	assert.Equal(t, "service", event.Type)
 	_, err = stream.Next()
 	assert.ErrorIs(t, err, io.EOF)
 }
@@ -35,27 +29,24 @@ func TestServiceNative(t *testing.T) {
 func TestServices(t *testing.T) {
 	ref, ctx := testRef(), t.Context()
 	c := verifiedRoutes(t,
-		conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/services/web", JSON: `{"cmd":"serve","http_port":80,"needs":["db"]}`, Response: `{"name":"web"}`},
-		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services", Response: `[{"name":"web"}]`},
-		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services/web", Response: `{"name":"web"}`},
+		conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/services/web", JSON: `{"process":{"argv":["serve"]},"endpoint":{"protocol":"http","port":80},"needs":["db"]}`, Response: `{"type":"sprite"}`},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services", Response: `{"data":{"web":{"process":{"argv":["serve"]}}}}`},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services/web", Response: `{"data":{"process":{"argv":["serve"]}}}`},
 		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/web/restart", Response: `{"type":"started"}`},
-		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/signal", JSON: `{"name":"web","signal":"TERM"}`},
-		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/web/stop?timeout=1s"},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/web/stop"},
 		conformance.Exchange{Request: "DELETE /v1/sprites/sprite-1/services/web"})
-	created, err := c.CreateService(ctx, ref, "web", ServiceSpec{Cmd: "serve", HTTPPort: new(80), Needs: []string{"db"}})
-	require.NoError(t, err)
-	assert.Equal(t, "web", created.Name)
+	process := &ServiceProcess{Argv: []string{"serve"}}
+	require.NoError(t, c.CreateService(ctx, ref, "web", Service{Process: process, Endpoint: &ServiceEndpoint{Protocol: "http", Port: 80}, Needs: []string{"db"}}))
 	all, err := c.ListServices(ctx, ref)
 	require.NoError(t, err)
-	assert.Equal(t, []Service{{Name: "web"}}, all)
+	assert.Equal(t, process, all["web"].Process)
 	service, err := c.GetService(ctx, ref, "web")
 	require.NoError(t, err)
-	assert.Equal(t, "web", service.Name)
-	restarted, err := c.RestartService(ctx, ref, "web", ServiceActionOptions{})
+	assert.Equal(t, process, service.Process)
+	restarted, err := c.RestartService(ctx, ref, "web")
 	require.NoError(t, err)
 	assert.NoError(t, restarted.Close())
-	assert.NoError(t, c.SignalService(ctx, ref, "web", "TERM"))
-	stopped, err := c.StopService(ctx, ref, "web", ServiceActionOptions{Timeout: time.Second})
+	stopped, err := c.StopService(ctx, ref, "web")
 	require.NoError(t, err)
 	assert.NoError(t, stopped.Close())
 	assert.NoError(t, c.DeleteService(ctx, ref, "web"))
@@ -69,6 +60,7 @@ func TestServiceLogs(t *testing.T) {
 		count            int
 	}{
 		"blank lines":     {log: " \n" + `{"data":"ready"}`, count: 1},
+		"provider error":  {log: `{"type":"error"}`, want: sandbox.ErrUnknown},
 		"bad json":        {log: "{", want: sandbox.ErrUnknown},
 		"read failure":    {reader: iotest.ErrReader(io.ErrUnexpectedEOF), want: sandbox.ErrUnknown},
 		"handler failure": {log: `{"data":"ready"}`, handlerErr: io.ErrClosedPipe, want: io.ErrClosedPipe, count: 1},
@@ -96,16 +88,21 @@ func TestServiceLogs(t *testing.T) {
 }
 
 func TestServiceGuards(t *testing.T) {
-	for name, spec := range map[string]ServiceSpec{
-		"no command": {}, "bad argv": {Cmd: "sh", Args: []string{"\x00"}}, "dependency": {Cmd: "sh", Needs: []string{".."}},
-		"zero port": {Cmd: "sh", HTTPPort: new(0)}, "high port": {Cmd: "sh", HTTPPort: new(65536)},
+	process := &ServiceProcess{Argv: []string{"sh"}}
+	for name, spec := range map[string]Service{
+		"no command": {}, "bad argv": {Process: &ServiceProcess{Argv: []string{"sh", "\x00"}}},
+		"blank":      {Process: &ServiceProcess{Argv: []string{" "}}},
+		"dependency": {Process: process, Needs: []string{".."}},
+		"zero port":  {Process: process, Endpoint: &ServiceEndpoint{}}, "high port": {Process: process, Endpoint: &ServiceEndpoint{Port: 65536}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := spriteRoutes(t).CreateService(t.Context(), testRef(), "web", spec)
+			err := spriteRoutes(t).CreateService(t.Context(), testRef(), "web", spec)
 			assert.ErrorIs(t, err, sandbox.ErrInvalid)
 		})
 	}
-	assert.NoError(t, validateServiceSpec(ServiceSpec{Cmd: "sh"}))
+	assert.NoError(t, validateServiceSpec(Service{Process: process}))
+	c := verifiedRoutes(t, conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/services/web", Response: `{"type":"error"}`})
+	assert.ErrorIs(t, c.CreateService(t.Context(), testRef(), "web", Service{Process: process}), sandbox.ErrUnknown)
 	_, err := spriteRoutes(t).ServiceLogs(t.Context(), testRef(), "..")
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }

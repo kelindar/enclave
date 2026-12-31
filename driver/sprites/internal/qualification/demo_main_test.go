@@ -28,6 +28,8 @@ import (
 func Example_clientLifecycle() {
 	ctx, client, ref := exampleExisting()
 	demo.Must(client.ResolveName(ctx, ref.Name))
+	created := demo.Must(client.CreateWithIdleTimeout(ctx, sandbox.CreateOptions{RequestID: demo.Name()}, 20*time.Minute))
+	defer func() { demo.Check(client.Delete(ctx, created)) }()
 	demo.Must(client.ListSprites(ctx, sprites.ListOptions{}))
 }
 
@@ -36,7 +38,7 @@ func Example_clientCommands() {
 	cmd := sandbox.Command{Argv: []string{"printf", "hello\n"}}
 
 	demo.Must(client.Exec(ctx, ref, cmd))
-	demo.Must(client.ExecHTTPStream(ctx, ref, cmd, io.Discard, io.Discard))
+	demo.Must(client.ExecStream(ctx, ref, cmd, io.Discard, io.Discard))
 }
 
 func Example_processAttachment() {
@@ -62,29 +64,15 @@ func Example_processAttachment() {
 func Example_clientFiles() {
 	ctx, client, ref := exampleExisting()
 	const file = "/tmp/enclave-example.txt"
-	readOpts := sprites.FileListOptions{WorkingDir: "/tmp", Pattern: "*.txt", Recursive: true}
-	mutateOpts := sprites.FileMutationOptions{WorkingDir: "/tmp", AsRoot: true, Recursive: true, PreserveAttrs: true}
-
 	demo.Check(client.WriteFile(ctx, ref, file, strings.NewReader("hello\n")))
-	demo.Must(client.ListFiles(ctx, ref, "/tmp"))
-	demo.Must(client.ListFilesWithOptions(ctx, ref, "/tmp", readOpts))
-	demo.Must(client.StatFile(ctx, ref, file))
-	demo.Check(client.CopyFile(ctx, ref, file, file+".copy", false))
-	demo.Check(client.CopyFileWithOptions(ctx, ref, file, file+".copy2", mutateOpts))
-	demo.Check(client.RenameFile(ctx, ref, file+".copy", file+".renamed"))
-	demo.Check(client.RenameFileWithOptions(ctx, ref, file+".copy2", file+".renamed2", mutateOpts))
-	demo.Check(client.DeleteFile(ctx, ref, file+".renamed", false))
-	demo.Check(client.DeleteFileWithOptions(ctx, ref, file+".renamed2", mutateOpts))
-	demo.Check(client.ChmodFile(ctx, ref, file, "0644", false))
-	demo.Check(client.ChmodFileWithOptions(ctx, ref, file, "0644", mutateOpts))
-	demo.Check(client.ChownFile(ctx, ref, file, -1, 1000, false))
-	demo.Check(client.ChownFileWithOptions(ctx, ref, file, -1, 1000, mutateOpts))
+	demo.Check(client.ReadFile(ctx, ref, file, os.Stdout))
+
 }
 
 func Example_clientCheckpointsAndSessions() {
 	ctx, client, ref := exampleExisting()
 
-	demo.Must(client.ListCheckpoints(ctx, ref, sprites.CheckpointListOptions{IncludeAuto: true, IncludeUnhealthy: true, History: "all"}))
+	demo.Must(client.ListCheckpoints(ctx, ref))
 	demo.Must(client.GetCheckpoint(ctx, ref, "checkpoint-id"))
 	demo.Must(client.ListSessions(ctx, ref))
 	demo.Must(client.KillSession(ctx, ref, "session-id", "TERM"))
@@ -112,12 +100,10 @@ func Example_clientTerminals() {
 
 func Example_clientServices() {
 	ctx, client, ref := exampleExisting()
-	spec := sprites.ServiceSpec{Cmd: "./server", Dir: "/app", HTTPPort: new(8080)}
+	spec := sprites.Service{Process: &sprites.ServiceProcess{Argv: []string{"./server"}, Cwd: "/app"}, Endpoint: &sprites.ServiceEndpoint{Protocol: "http", Port: 8080}}
 
-	demo.Must(client.CreateService(ctx, ref, "web", spec))
+	demo.Check(client.CreateService(ctx, ref, "web", spec))
 	defer func() { demo.Check(client.DeleteService(ctx, ref, "web")) }()
-	opts := sprites.ServiceActionOptions{Duration: time.Second}
-	demo.Must(client.CreateServiceWithOptions(ctx, ref, "web", spec, opts))
 	demo.Must(client.ListServices(ctx, ref))
 	demo.Must(client.GetService(ctx, ref, "web"))
 
@@ -125,7 +111,7 @@ func Example_clientServices() {
 		fmt.Print(event.Data)
 		return nil
 	}
-	demo.Check(demo.Must(client.StartService(ctx, ref, "web", opts)).ProcessAll(printEvent))
+	demo.Check(demo.Must(client.StartService(ctx, ref, "web")).ProcessAll(printEvent))
 	logs := demo.Must(client.ServiceLogs(ctx, ref, "web"))
 	if event, err := logs.Next(); err != io.EOF {
 		demo.Check(err)
@@ -133,26 +119,17 @@ func Example_clientServices() {
 	}
 	demo.Check(logs.Close())
 	demo.Check(demo.Must(client.GetServiceLogs(ctx, ref, "web")).Close())
-	demo.Check(client.SignalService(ctx, ref, "web", "TERM"))
-	demo.Check(demo.Must(client.RestartService(ctx, ref, "web", opts)).ProcessAll(printEvent))
-	demo.Check(demo.Must(client.StopService(ctx, ref, "web", sprites.ServiceActionOptions{Timeout: time.Second})).ProcessAll(printEvent))
+	demo.Check(demo.Must(client.RestartService(ctx, ref, "web")).ProcessAll(printEvent))
+	demo.Check(demo.Must(client.StopService(ctx, ref, "web")).ProcessAll(printEvent))
 }
 
 func Example_clientPoliciesAndURL() {
 	ctx, client, ref := exampleExisting()
 	network := sprites.NetworkPolicy{Rules: []sprites.NetworkPolicyRule{{Domain: "api.example.com", Action: "allow"}}}
-	privileges := sprites.PrivilegesPolicy{Profile: "minimal", NoNewPrivileges: true}
-	resources := sprites.ResourcesPolicy{Memory: sprites.MemoryPolicy{LimitMB: 512, Autoscale: true}}
 
 	demo.Must(client.GetNetworkPolicy(ctx, ref))
 	demo.Check(client.SetNetworkPolicy(ctx, ref, network))
 	demo.Check(client.UpdateNetworkPolicy(ctx, ref, network))
-	demo.Must(client.GetPrivilegesPolicy(ctx, ref))
-	demo.Check(client.SetPrivilegesPolicy(ctx, ref, privileges))
-	demo.Check(client.DeletePrivilegesPolicy(ctx, ref))
-	demo.Must(client.GetResourcesPolicy(ctx, ref))
-	demo.Check(client.SetResourcesPolicy(ctx, ref, resources))
-	demo.Check(client.DeleteResourcesPolicy(ctx, ref))
 
 	url, settings, err := client.GetURL(ctx, ref)
 	_, _ = url, settings
@@ -208,6 +185,7 @@ func TestWalkthrough(t *testing.T) {
 
 func runWalkthrough(t *testing.T, steps []step, fail string) error {
 	t.Helper()
+	reads := make(chan string, len(steps))
 	var requests []conformance.Exchange
 	for _, step := range steps {
 		lookup := conformance.Exchange{Request: "GET /v1/sprites/demo", Response: `{"id":"s1","name":"demo"}`}
@@ -218,6 +196,9 @@ func runWalkthrough(t *testing.T, steps []step, fail string) error {
 		}
 		requests = append(requests, lookup)
 		if step.Request == "" {
+			if step.Response != "" {
+				reads <- step.Response
+			}
 			continue
 		}
 		action := conformance.Exchange{Request: step.Request, Response: step.Response}
@@ -230,7 +211,13 @@ func runWalkthrough(t *testing.T, steps []step, fail string) error {
 		}
 		requests = append(requests, action)
 	}
+	close(reads)
 	endpoint := conformance.Socket(t, func(conn *websocket.Conn, r *http.Request) {
+		if r.URL.Query().Get("path") == "cat" {
+			assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte("\x01"+<-reads)))
+			assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte{3, 0}))
+			return
+		}
 		if r.URL.Query().Get("stdin") == "true" {
 			echoDuplex(t, conn)
 		}

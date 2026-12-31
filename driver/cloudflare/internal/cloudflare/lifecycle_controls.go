@@ -34,10 +34,17 @@ func (c *Client) StartWithOptions(ctx context.Context, ref sandbox.SandboxRef, o
 func (c *Client) Stop(ctx context.Context, ref sandbox.SandboxRef) error {
 	return c.control(ctx, ref, route{Path: "stop"}, struct{}{}, nil)
 }
+func validTimeout(timeout time.Duration) bool {
+	return timeout > 0 && timeout <= 6*time.Hour && timeout%time.Millisecond == 0
+}
+
 func (c *Client) SetInactivityTimeout(ctx context.Context, ref sandbox.SandboxRef, timeout time.Duration) error {
-	target := (route{Path: "inactivity"}).
-		RejectIf(timeout <= 0 || timeout > 6*time.Hour || timeout%time.Millisecond != 0, "set Cloudflare inactivity timeout", "")
-	return c.control(ctx, ref, target, map[string]int64{"timeout_ms": timeout.Milliseconds()}, nil)
+	target := sandboxRoute(ref).Append("/inactivity").RejectIf(!validTimeout(timeout), "set Cloudflare inactivity timeout", "")
+	return c.setInactivity(ctx, c.requireRoute(ctx, target, "inactivity"), timeout)
+}
+
+func (c *Client) setInactivity(ctx context.Context, target route, timeout time.Duration) error {
+	return c.json(ctx, http.MethodPost, target, map[string]int64{"timeout_ms": timeout.Milliseconds()}, nil)
 }
 func (c *Client) PreviewURL(ctx context.Context, ref sandbox.SandboxRef, port uint16) (*url.URL, error) {
 	validation := (route{}).RejectIf(port == 0, "resolve Cloudflare preview", "")

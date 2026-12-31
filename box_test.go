@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
 	driver "github.com/kelindar/enclave/internal/driver"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,6 +45,56 @@ func (p *boxProvider) ReadFile(_ context.Context, _ Ref, _ string, w io.Writer) 
 func (p *boxProvider) WriteFile(_ context.Context, _ Ref, _ string, r io.Reader) error {
 	_, err := p.file.ReadFrom(r)
 	return err
+}
+
+type idleProvider struct {
+	boxProvider
+	timeout time.Duration
+}
+
+func (p *idleProvider) CreateWithIdleTimeout(_ context.Context, opts driver.CreateOptions, timeout time.Duration) (Ref, error) {
+	p.timeout = timeout
+	return Ref{ID: opts.RequestID}, p.err
+}
+
+func TestSandboxIdleTimeout(t *testing.T) {
+	ctx := t.Context()
+	p := new(idleProvider)
+	source := driver.Configure(p, nil, nil)
+	timeout := WithSandboxIdleTimeout(20 * time.Minute)
+	box, err := Create(ctx, source, WithName("demo"), timeout)
+	require.NoError(t, err)
+	assert.Equal(t, "demo", box.Ref().ID)
+	assert.Equal(t, 20*time.Minute, p.timeout)
+	_, err = Open(ctx, source, box.Ref(), timeout)
+	assert.ErrorIs(t, err, driver.ErrInvalid)
+	_, err = Create(ctx, source, WithSandboxIdleTimeout(-1))
+	assert.ErrorIs(t, err, driver.ErrInvalid)
+
+	p.err = driver.ErrTemporary
+	box, err = Create(ctx, source, timeout)
+	require.ErrorIs(t, err, driver.ErrTemporary)
+	require.NotNil(t, box)
+	assert.NotEmpty(t, box.Ref().ID)
+	assert.NoError(t, box.Close())
+	assert.Empty(t, p.deleted)
+}
+
+func TestIdleFallback(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	source := driver.Configure(new(boxProvider), nil, func(_ context.Context, name string) (Ref, error) {
+		return Ref{ID: name}, nil
+	})
+	for _, d := range []time.Duration{0, time.Minute} {
+		box, err := Create(t.Context(), source, WithName("demo"), WithSandboxIdleTimeout(d))
+		require.NoError(t, err)
+		assert.Equal(t, "demo", box.Ref().ID)
+		assert.Equal(t, d > 0, logs.Len() > 0)
+	}
+	assert.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("level=WARN")))
 }
 
 func TestSandbox(t *testing.T) {

@@ -118,7 +118,7 @@ func (c *Client) dialExec(ctx context.Context, ref sandbox.SandboxRef, target ro
 		return nil, target.Err
 	}
 	endpoint := httpwire.WebSocketURL(c.endpoint) + target.Path
-	req, err := httpwire.Request(ctx, http.MethodGet, endpoint, op, nil, httpwire.RequestHeaders{BearerToken: c.token, Authenticate: c.auth})
+	req, err := httpwire.Request(ctx, http.MethodGet, endpoint, op, nil, httpwire.RequestHeaders{Values: versionHeaders(), BearerToken: c.token, Authenticate: c.auth})
 	if err != nil {
 		return nil, err
 	}

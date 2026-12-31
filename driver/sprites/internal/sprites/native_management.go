@@ -1,8 +1,10 @@
 package sprites
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -41,6 +43,7 @@ func (c *Client) ListSprites(ctx context.Context, opts ListOptions) (Page, error
 		callerTransport = http.DefaultTransport
 	}
 	client.Transport = httpwire.RoundTripper(func(req *http.Request) (*http.Response, error) {
+		req.Header.Set("Sprites-Api-Version", apiVersion)
 		if err := httpwire.Authenticate(req, c.auth, "authenticate Sprite listing"); err != nil {
 			return nil, err
 		}
@@ -151,24 +154,6 @@ type NetworkPolicy struct {
 	Rules []NetworkPolicyRule `json:"rules"`
 }
 
-// PrivilegesPolicy configures Linux capability and device restrictions.
-type PrivilegesPolicy struct {
-	Devices         []string `json:"devices,omitempty"`
-	NoNewPrivileges bool     `json:"noNewPrivileges"`
-	Profile         string   `json:"profile,omitempty"`
-}
-
-// MemoryPolicy configures the Sprite memory limit and autoscaling behavior.
-type MemoryPolicy struct {
-	LimitMB   int  `json:"limit_mb"`
-	Autoscale bool `json:"autoscale"`
-}
-
-// ResourcesPolicy is the currently documented native resource policy.
-type ResourcesPolicy struct {
-	Memory MemoryPolicy `json:"memory"`
-}
-
 // GetNetworkPolicy returns the current egress policy without waking or
 // mutating the Sprite beyond the identity lookup required by name routing.
 func (c *Client) GetNetworkPolicy(ctx context.Context, ref sandbox.SandboxRef) (NetworkPolicy, error) {
@@ -185,33 +170,38 @@ func (c *Client) UpdateNetworkPolicy(ctx context.Context, ref sandbox.SandboxRef
 	return c.SetNetworkPolicy(ctx, ref, policy)
 }
 
-// GetPrivilegesPolicy returns the current capability/device policy.
-func (c *Client) GetPrivilegesPolicy(ctx context.Context, ref sandbox.SandboxRef) (PrivilegesPolicy, error) {
-	return jsonValue[PrivilegesPolicy](ctx, c, ref, http.MethodGet, route{Path: "/policy/privileges"}, "get Sprite privileges policy", nil)
+type route = httpwire.Route
+
+func jsonValue[T any](ctx context.Context, c *Client, ref sandbox.SandboxRef, method string, target route, op string, body any) (T, error) {
+	var result T
+	err := c.jsonCall(ctx, ref, method, target, body, op, &result)
+	return result, err
 }
 
-// SetPrivilegesPolicy replaces the capability/device policy.
-func (c *Client) SetPrivilegesPolicy(ctx context.Context, ref sandbox.SandboxRef, policy PrivilegesPolicy) error {
-	return c.jsonCall(ctx, ref, http.MethodPost, route{Path: "/policy/privileges"}, policy, "set Sprite privileges policy", nil)
+func (c *Client) verifyRoute(ctx context.Context, ref sandbox.SandboxRef, target route, op string) route {
+	if target.Err == nil {
+		_, target.Err = c.lookupRef(ctx, ref, op)
+		target.Path = spritePath(ref.Name) + target.Path
+	}
+	return target
 }
 
-// DeletePrivilegesPolicy removes the explicit privileges policy, returning
-// the Sprite to the provider's default policy.
-func (c *Client) DeletePrivilegesPolicy(ctx context.Context, ref sandbox.SandboxRef) error {
-	return c.jsonCall(ctx, ref, http.MethodDelete, route{Path: "/policy/privileges"}, nil, "delete Sprite privileges policy", nil)
+func (c *Client) jsonCall(ctx context.Context, ref sandbox.SandboxRef, method string, target route, body any, op string, dst any) error {
+	target = c.verifyRoute(ctx, ref, target, op)
+	resp, err := c.requestJSON(ctx, method, target, body, "encode "+op)
+	if err != nil {
+		return err
+	}
+	if dst != nil {
+		return decodeResponse(resp, nil, dst, "decode "+op)
+	}
+	return drainSpritesResponse(resp, op)
 }
 
-// GetResourcesPolicy returns the current memory resource policy.
-func (c *Client) GetResourcesPolicy(ctx context.Context, ref sandbox.SandboxRef) (ResourcesPolicy, error) {
-	return jsonValue[ResourcesPolicy](ctx, c, ref, http.MethodGet, route{Path: "/policy/resources"}, "get Sprite resources policy", nil)
-}
-
-// SetResourcesPolicy replaces the memory resource policy.
-func (c *Client) SetResourcesPolicy(ctx context.Context, ref sandbox.SandboxRef, policy ResourcesPolicy) error {
-	return c.jsonCall(ctx, ref, http.MethodPost, route{Path: "/policy/resources"}, policy, "set Sprite resources policy", nil)
-}
-
-// DeleteResourcesPolicy removes the explicit resource policy.
-func (c *Client) DeleteResourcesPolicy(ctx context.Context, ref sandbox.SandboxRef) error {
-	return c.jsonCall(ctx, ref, http.MethodDelete, route{Path: "/policy/resources"}, nil, "delete Sprite resources policy", nil)
+func drainSpritesResponse(resp *http.Response, op string) error {
+	_, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if drainErr := cmp.Or(err, resp.Body.Close()); drainErr != nil {
+		return &sandbox.Error{Op: op, Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: responseRequestID(resp), Cause: drainErr}
+	}
+	return nil
 }

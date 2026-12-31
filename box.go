@@ -31,6 +31,7 @@ type Sandbox struct {
 type options struct {
 	name          string
 	deleteOnClose *bool
+	idleTimeout   time.Duration
 }
 
 // Option configures a sandbox handle.
@@ -43,6 +44,19 @@ func WithName(name string) Option {
 			return driver.Invalid("expected one nonempty recovery name")
 		}
 		o.name = name
+		return nil
+	}
+}
+
+// WithSandboxIdleTimeout asks Create to set the provider's native idle timeout.
+// Zero keeps the default. Unsupported providers log a warning and continue.
+// The provider defines inactivity and may suspend the sandbox without deleting it.
+func WithSandboxIdleTimeout(timeout time.Duration) Option {
+	return func(o *options) error {
+		if timeout < 0 {
+			return driver.Invalid("negative sandbox idle timeout")
+		}
+		o.idleTimeout = timeout
 		return nil
 	}
 }
@@ -80,7 +94,7 @@ func Create(ctx context.Context, p Provider, opts ...Option) (*Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	ref, err := driver.Create(ctx, p, o.name)
+	ref, err := driver.CreateWithIdleTimeout(ctx, p, o.name, o.idleTimeout)
 	if err != nil && ref == (Ref{}) {
 		return nil, err
 	}
@@ -100,6 +114,9 @@ func Open(ctx context.Context, p Provider, ref Ref, opts ...Option) (*Sandbox, e
 	}
 	if ref.ID == "" || o.name != "" {
 		return nil, driver.Invalid("open requires a saved reference, not a name")
+	}
+	if o.idleTimeout != 0 {
+		return nil, driver.Invalid("sandbox idle timeout requires Create")
 	}
 	conn, err := driver.Bind(p)
 	if err != nil {
