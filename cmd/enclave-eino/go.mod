@@ -8,7 +8,7 @@ require (
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
 	github.com/cloudwego/eino-ext/components/tool/mcp/officialmcp v0.1.1
 	github.com/coder/acp-go-sdk v0.20.0
-	github.com/kelindar/enclave v0.2.0
+	github.com/kelindar/enclave v0.3.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/stretchr/testify v1.12.1
 )
