@@ -2,10 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 )
@@ -18,12 +18,12 @@ type Session struct {
 	mu      sync.Mutex
 	ref     SessionRef
 	running bool
-	history []*schema.Message
+	history []json.RawMessage
 }
 
 // NewSession starts a conversation in an existing sandbox on the first Run.
 func (c *Client) NewSession(box sandbox.SandboxRef) *Session {
-	return &Session{client: c, ref: SessionRef{Sandbox: box}, history: []*schema.Message{}}
+	return &Session{client: c, ref: SessionRef{Sandbox: box}, history: []json.RawMessage{}}
 }
 
 // OpenSession binds a saved reference. The first Run resumes it remotely.

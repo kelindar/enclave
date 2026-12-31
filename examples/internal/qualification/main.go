@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/internal/agent"
 	sandbox "github.com/kelindar/enclave/internal/driver"
@@ -285,7 +284,7 @@ func runPrompts(ctx context.Context, client turnClient, state *savedState, reque
 			request.Create = sandbox.CreateOptions{}
 			request.Session = &ref
 		}
-		request.History = append([]*schema.Message{}, state.History...)
+		request.History = append([]json.RawMessage{}, state.History...)
 		if len(requests) > 1 {
 			fmt.Printf("\nTurn %d\n", i+1)
 		}
@@ -354,14 +353,14 @@ type savedState struct {
 	incomplete bool             // current invocation only, including earlier chat turns
 
 	Session     agent.SessionRef
-	History     []*schema.Message
+	History     []json.RawMessage
 	Interrupted []interruptedTurn `json:",omitempty"`
 }
 
 type interruptedTurn struct {
 	TurnID     string         `json:",omitempty"`
 	StopReason acp.StopReason `json:",omitempty"`
-	Messages   []*schema.Message
+	Messages   []json.RawMessage
 }
 
 func (s *savedState) record(result agent.Result, err error) error {
@@ -386,8 +385,9 @@ func (s *savedState) reconcileHistory() error {
 		return err
 	}
 	for i := len(s.History) - 1; i >= 0; i-- {
-		if s.History[i].Role == schema.User && agent.ValidateHistory(s.History[:i]) == nil {
-			s.Interrupted = append(s.Interrupted, interruptedTurn{Messages: append([]*schema.Message(nil), s.History[i:]...)})
+		var m struct{ Role string }
+		if json.Unmarshal(s.History[i], &m) == nil && m.Role == "user" && agent.ValidateHistory(s.History[:i]) == nil {
+			s.Interrupted = append(s.Interrupted, interruptedTurn{Messages: append([]json.RawMessage(nil), s.History[i:]...)})
 			s.History = s.History[:i]
 			return nil
 		}

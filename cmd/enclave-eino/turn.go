@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -26,6 +27,12 @@ func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.Promp
 	if err != nil {
 		return acp.PromptResponse{}, acp.NewInvalidParams(nil)
 	}
+	messages := make([]*schema.Message, len(meta.History), len(meta.History)+1)
+	for i, raw := range meta.History {
+		if err := json.Unmarshal(raw, &messages[i]); err != nil {
+			return acp.PromptResponse{}, acp.NewInvalidParams(nil)
+		}
+	}
 	ctx, err = turnContext(ctx, req.Meta)
 	if err != nil {
 		return acp.PromptResponse{}, err
@@ -45,7 +52,7 @@ func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.Promp
 		user.Content = ""
 		user.UserInputMultiContent = parts
 	}
-	messages := append(meta.History, user)
+	messages = append(messages, user)
 	chatModel, err := newModel(ctx, meta.Settings.Temperature)
 	if err != nil {
 		return acp.PromptResponse{}, err

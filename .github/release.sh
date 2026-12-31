@@ -42,7 +42,7 @@ release() {
     fi
 }
 
-for dir in . "${drivers[@]}" examples cmd/bench; do
+for dir in . "${drivers[@]}" examples cmd/bench cmd/enclave-eino; do
     (cd "$dir" && go test ./...)
 done
 git push origin "HEAD:refs/tags/$version"
@@ -50,7 +50,7 @@ release "$version" "$version" true "$sdk"
 
 # Resolve the new tag directly, bypassing workspace overrides and proxy lag.
 export GOWORK=off GONOPROXY=$sdk
-for dir in "${drivers[@]}" examples cmd/bench; do
+for dir in "${drivers[@]}" examples cmd/bench cmd/enclave-eino; do
     (
         cd "$dir"
         go mod edit -require="$sdk@$version"

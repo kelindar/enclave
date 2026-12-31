@@ -3,13 +3,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
@@ -43,7 +43,7 @@ type Request struct {
 	Input   []acp.ContentBlock
 	// History contains the canonical messages before Input. The caller owns
 	// the transcript and supplies it on every Eino turn, including warm turns.
-	History    []*schema.Message
+	History    []json.RawMessage
 	Settings   EinoSettings
 	Model      ModelConfig
 	MCPServers []MCPServer
@@ -100,8 +100,9 @@ type Result struct {
 	Output     []acp.ContentBlock `json:"output,omitempty"`
 	StopReason acp.StopReason     `json:"stop_reason,omitempty"`
 	Usage      *acp.Usage         `json:"usage,omitempty"`
-	// Messages is the Eino turn delta, including the current user input.
-	Messages []*schema.Message `json:"messages,omitempty"`
+	// Messages contains the worker's JSON messages for this turn, including user input.
+	// Preserve each message intact when appending it to history.
+	Messages []json.RawMessage `json:"messages,omitempty"`
 }
 
 // Text concatenates text blocks in output order, skipping non-text content.

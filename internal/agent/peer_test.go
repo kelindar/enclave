@@ -90,8 +90,8 @@ func TestOutputIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Output, 1)
 	require.Len(t, result.Messages, 2)
-	require.Equal(t, "ok", result.Messages[1].Content)
-	require.Equal(t, result.Messages[1].Content, result.Output[0].Text.Text)
+	require.Equal(t, "ok", messageText(t, result.Messages[1]))
+	require.Equal(t, messageText(t, result.Messages[1]), result.Output[0].Text.Text)
 }
 
 func TestPermissionOptionIsolation(t *testing.T) {

@@ -195,7 +195,9 @@ disconnects the PTY.
 
 ## Agent Sessions
 
-Build the default worker for the sandbox CPU. Use `arm64` for aarch64.
+The [Eino worker](cmd/enclave-eino) has its own Go module. The SDK only needs
+ACP to run an agent. Build the worker from the repository root using the
+Go workspace. Use `arm64` for aarch64.
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o enclave-eino ./cmd/enclave-eino
@@ -249,10 +251,22 @@ after the prompt. Save the reference synchronously at `agent.SessionReady`.
 Returning an error at that point prevents dispatch. Cancel a turn through its context.
 Closing a session releases the worker connection and leaves the sandbox intact.
 
-`Run` keeps completed turns in memory. To own the transcript, use
-`session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, onEvent)`.
-Save the returned delta once when `err == nil && result.Complete()`.
-Keep retained messages immutable.
+`Run` keeps completed turns in memory. To manage history yourself, pass an
+empty, non-nil slice for a new conversation or load the saved JSON array.
+
+```go
+history := []json.RawMessage{}
+result, err := session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, onEvent)
+if err == nil && result.Complete() {
+    history = append(history, result.Messages...)
+}
+```
+
+Save the updated history once per completed turn and keep retained messages
+immutable. Each delta includes the user input. When upgrading from v0.2.0,
+change `Turn.History` and `Result.Messages` consumers from `[]*schema.Message`
+to `[]json.RawMessage` from `encoding/json`. Existing JSON transcripts load
+directly. Keep each message intact to preserve tool calls and attachments.
 
 After a restart, call `enclave.Open(ctx, provider, saved.Sandbox)` followed
 by `agent.Open(box, saved, opts...)`. Supply a non-nil transcript on the
@@ -290,7 +304,7 @@ No credentials, network calls to providers or model inference are involved.
 Go skips nested modules. From the repository root, run the full suite with
 
 ```sh
-for dir in . driver/* examples cmd/bench; do
+for dir in . driver/* examples cmd/bench cmd/enclave-eino; do
     (cd "$dir" && go test -race ./...) || exit 1
 done
 ```

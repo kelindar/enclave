@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
 )
@@ -23,31 +22,44 @@ func TestPrompt(t *testing.T) {
 }
 
 func TestValidateMessages(t *testing.T) {
-	call := schema.ToolCall{ID: "call-1", Type: "function", Function: schema.FunctionCall{Name: "lookup"}}
-	for _, test := range []struct {
-		name     string
-		messages []*schema.Message
-	}{
-		{name: "unlinked result", messages: []*schema.Message{schema.ToolMessage("value", "missing")}},
-		{name: "missing result ID", messages: []*schema.Message{{Role: schema.Tool}}},
-		{name: "missing call ID", messages: []*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{Function: schema.FunctionCall{Name: "lookup"}}}}}},
-		{name: "missing function name", messages: []*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "call-1"}}}}},
-		{name: "unresolved call followed by user", messages: []*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}, schema.UserMessage("next"), schema.ToolMessage("value", "call-1")}},
-		{name: "reused call ID", messages: []*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}, schema.ToolMessage("value", "call-1"), {Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}}},
-		{name: "duplicate call", messages: []*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}, {Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}}},
-		{name: "invalid input shape", messages: []*schema.Message{{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeImageURL}}}}},
-		{name: "invalid output shape", messages: []*schema.Message{{Role: schema.Assistant, AssistantGenMultiContent: []schema.MessageOutputPart{{Type: schema.ChatMessagePartTypeReasoning}}}}},
-		{name: "invalid legacy shape", messages: []*schema.Message{{Role: schema.User, MultiContent: []schema.ChatMessagePart{{Type: schema.ChatMessagePartTypeImageURL}}}}},
+	call := json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"call-1","function":{"name":"lookup"}}]}`)
+	reply := json.RawMessage(`{"role":"tool","tool_call_id":"call-1","content":"value"}`)
+	user := json.RawMessage(`{"role":"user","content":"question"}`)
+	for name, messages := range map[string][]json.RawMessage{
+		"unlinked result":                  {reply},
+		"missing result ID":                {json.RawMessage(`{"role":"tool"}`)},
+		"missing call ID":                  {json.RawMessage(`{"role":"assistant","tool_calls":[{"function":{"name":"lookup"}}]}`)},
+		"missing function name":            {json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"call-1"}]}`)},
+		"unresolved call followed by user": {call, user, reply},
+		"reused call ID":                   {call, reply, call},
+		"duplicate call":                   {json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"lookup"}},{"id":"a","function":{"name":"lookup"}}]}`)},
+		"invalid input shape":              {json.RawMessage(`{"role":"user","user_input_multi_content":[{"type":"image_url"}]}`)},
+		"invalid output shape":             {json.RawMessage(`{"role":"assistant","assistant_output_multi_content":[{"type":"reasoning"}]}`)},
+		"invalid legacy shape":             {json.RawMessage(`{"role":"user","multi_content":[{"type":"image_url"}]}`)},
+		"invalid JSON":                     {json.RawMessage(`{`)},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			require.Error(t, ValidateMessages(test.messages))
-		})
+		t.Run(name, func(t *testing.T) { require.Error(t, ValidateMessages(messages)) })
 	}
-	require.NoError(t, ValidateMessages([]*schema.Message{
-		{Role: schema.User, Content: "question"},
-		{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}},
-		schema.ToolMessage("value", "call-1"),
-	}))
-	require.Error(t, ValidateHistory([]*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}}))
-	require.NoError(t, ValidateMessages([]*schema.Message{{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call}}}))
+	require.NoError(t, ValidateMessages([]json.RawMessage{user, call, reply}))
+	require.Error(t, ValidateHistory([]json.RawMessage{call}))
+	require.NoError(t, ValidateMessages([]json.RawMessage{call}))
+}
+
+func TestTranscriptParts(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{`{"role":"user","multi_content":[{"type":"image_url","image_url":{"uri":"file://x"}}]}`, true},
+		{`{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"base64data":"AA=="}}]}`, true},
+		{`{"role":"assistant","assistant_output_multi_content":[{"type":"reasoning","reasoning":{"text":"ok"}}]}`, true},
+		{`{"role":"user","user_input_multi_content":[{"type":"tool_search_result","tool_search_result":{}}]}`, true},
+		{`{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"url":"x","base64data":"AA=="}}]}`, false},
+		{`{"role":"assistant","assistant_output_multi_content":[{"type":"text","image":{"url":"x"}}]}`, false},
+		{`{"role":"system","tool_call_id":"unexpected"}`, false},
+		{`{"role":"user","tool_calls":[{"id":"unexpected"}]}`, false},
+	} {
+		err := ValidateHistory([]json.RawMessage{json.RawMessage(tc.raw)})
+		require.Equal(t, tc.valid, err == nil, tc.raw)
+	}
 }
