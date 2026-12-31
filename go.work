@@ -3,6 +3,7 @@ go 1.26.0
 use (
 	.
 	./cmd/bench
+	./cmd/enclave-eino
 	./driver/cloudflare
 	./driver/munito
 	./driver/sprites

@@ -4,7 +4,6 @@ package agent
 import (
 	"context"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave"
 	runner "github.com/kelindar/enclave/internal/agent"
@@ -13,10 +12,11 @@ import (
 
 // Turn carries structured prompt content and optional authoritative history.
 // A non-nil History selects caller-owned history for this and all future Eino turns.
+// Start with []Message{} and append Result.Messages after each completed turn.
 type Turn struct {
 	ID      string
 	Input   []acp.ContentBlock
-	History []*schema.Message
+	History []Message
 }
 
 // Session owns its worker connection. Use one session at a time per sandbox

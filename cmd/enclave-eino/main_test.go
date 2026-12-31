@@ -123,7 +123,7 @@ func TestWorkerProcess(t *testing.T) {
 	require.ErrorAs(t, err, &authError)
 	require.Equal(t, -32000, authError.Code)
 	require.Equal(t, int32(1), gateway.AuthFailures.Load())
-	limitedMeta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []*schema.Message{}, Settings: einowire.Settings{MaxSteps: 1}}})
+	limitedMeta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []einowire.Message{}, Settings: einowire.Settings{MaxSteps: 1}}})
 	require.NoError(t, err)
 	limited, err := cold.Prompt(ctx, acp.PromptRequest{SessionId: created.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("turn 1")}, Meta: limitedMeta})
 	require.NoError(t, err)
@@ -195,12 +195,12 @@ func startWorker(t *testing.T, ctx context.Context, endpoint string) (*acp.Clien
 
 func workerPrompt(t *testing.T, ctx context.Context, conn *acp.ClientSideConnection, id acp.SessionId, history []*schema.Message, text string, attachments ...acp.ContentBlock) []*schema.Message {
 	t.Helper()
-	meta, err := acp.NewMeta(map[string]any{einowire.TurnKey: map[string]string{"turn 1": "first", "warm turn 1": "warm", "turn 2": "cold"}[text], einowire.Key: einowire.Prompt{History: history}})
+	meta, err := acp.NewMeta(map[string]any{einowire.TurnKey: map[string]string{"turn 1": "first", "warm turn 1": "warm", "turn 2": "cold"}[text], einowire.Key: map[string]any{"history": history}})
 	require.NoError(t, err)
 	response, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: append([]acp.ContentBlock{acp.TextBlock(text)}, attachments...), Meta: meta})
 	require.NoError(t, err)
 	require.Equal(t, acp.StopReasonEndTurn, response.StopReason)
-	var result einowire.Result
+	var result einowire.Result[*schema.Message]
 	require.NoError(t, response.Meta.Get(einowire.Key, &result))
 	return result.Messages
 }
@@ -235,7 +235,7 @@ func TestWorkerLocalEvents(t *testing.T) {
 	require.NoError(t, err)
 	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	require.NoError(t, err)
-	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []*schema.Message{}, Settings: einowire.Settings{LocalTools: []string{"shell", "filesystem", "skills"}}}})
+	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []einowire.Message{}, Settings: einowire.Settings{LocalTools: []string{"shell", "filesystem", "skills"}}}})
 	require.NoError(t, err)
 	_, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Meta: meta, Prompt: []acp.ContentBlock{acp.TextBlock("run")}})
 	require.ErrorContains(t, err, "non-zero code 7")

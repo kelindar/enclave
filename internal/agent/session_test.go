@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/kelindar/enclave/internal/einowire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,7 +52,7 @@ func TestSessionHistory(t *testing.T) {
 	for _, history := range []string{"original", "edited"} {
 		t.Run(history, func(t *testing.T) {
 			req := Text("continue")
-			req.History = []*schema.Message{{Role: schema.User, Content: history}}
+			req.History = []Message{textMessage("user", history)}
 			_, err := s.Run(t.Context(), req, nil)
 			require.NoError(t, err)
 			require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
@@ -80,6 +80,10 @@ func TestSessionPersistence(t *testing.T) {
 
 func TestTextHistory(t *testing.T) {
 	p := newEinoFixtureProvider(true)
+	p.messages = []Message{
+		textMessage("user", "first"),
+		decodeMessage(t, `{"role":"assistant","content":"ok","extension":{"id":9007199254740993}}`),
+	}
 	client := reusableClient(t, p, time.Minute)
 	client.config.Launch.Eino = true
 	s := client.NewSession(fixtureRef)
@@ -88,6 +92,7 @@ func TestTextHistory(t *testing.T) {
 	<-p.prompt
 	_, err = s.Run(t.Context(), Text("second"), nil)
 	require.NoError(t, err)
+	require.Equal(t, p.messages, first.Messages)
 	require.Equal(t, first.Messages, einoPrompt(t, <-p.prompt).History)
 }
 
@@ -116,10 +121,12 @@ func TestEditedContinuation(t *testing.T) {
 			req.Session = nil
 		}
 		req.TurnID = id
-		req.History = []*schema.Message{
-			{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeText, Text: id}, {Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &url}}}}},
-			schema.AssistantMessage("", []schema.ToolCall{{ID: "call-" + id, Type: "function", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}}),
-			{Role: schema.Tool, ToolCallID: "call-" + id, Content: "edited-" + id}, schema.AssistantMessage("approved-"+id, nil)}
+		req.History = []Message{
+			{Role: "user", Parts: []einowire.Part{{Type: "text", Text: id}, {Type: "image_url", Image: &einowire.Media{URL: &url}}}},
+			{Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "call-" + id, Type: "function", Name: "lookup", Arguments: "{}"}}},
+			{Role: "tool", ToolCallID: "call-" + id, Content: "edited-" + id},
+			textMessage("assistant", "approved-"+id),
+		}
 		var ids []string
 		got, err := c.Run(t.Context(), req, func(e Event) error { ids = append(ids, e.TurnID); return nil })
 		require.NoError(t, err)
@@ -234,7 +241,7 @@ func TestConcurrentSessions(t *testing.T) {
 	<-p.prompt
 	p.blockSession = ""
 	first.TurnID = "after"
-	first.History = []*schema.Message{schema.UserMessage("approved")}
+	first.History = []Message{textMessage("user", "approved")}
 	_, err = c.Run(ctx, first, nil)
 	require.NoError(t, err)
 	require.Equal(t, first.History, einoPrompt(t, <-p.prompt).History)

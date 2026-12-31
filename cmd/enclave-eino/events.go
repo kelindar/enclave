@@ -68,7 +68,7 @@ func turnResult(reason acp.StopReason, messages []*schema.Message, usage *acp.Us
 	if messages == nil {
 		messages = []*schema.Message{}
 	}
-	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Result{Messages: messages}})
+	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Result[*schema.Message]{Messages: messages}})
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}

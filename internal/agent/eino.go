@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
@@ -41,7 +40,7 @@ func einoPromptMeta(req Request) (acp.Meta, error) {
 		return nil, err
 	}
 	if prompt.History == nil {
-		prompt.History = []*schema.Message{}
+		prompt.History = []Message{}
 	}
 	meta, err := acp.NewMeta(map[string]any{einowire.Key: prompt})
 	if err == nil {
@@ -50,8 +49,8 @@ func einoPromptMeta(req Request) (acp.Meta, error) {
 	return meta, err
 }
 
-func einoMessages(meta acp.Meta, secrets []string) ([]*schema.Message, error) {
-	var result einowire.Result
+func einoMessages(meta acp.Meta, secrets []string) ([]Message, error) {
+	var result einowire.Result[Message]
 	if err := meta.Get(einowire.Key, &result); err != nil {
 		return nil, err
 	}
@@ -61,12 +60,15 @@ func einoMessages(meta acp.Meta, secrets []string) ([]*schema.Message, error) {
 	if err := einowire.ValidateMessages(result.Messages); err != nil {
 		return nil, err
 	}
+	if len(secrets) == 0 {
+		return result.Messages, nil
+	}
 	return sanitize(result.Messages, secrets)
 }
 
 // ValidateHistory checks a caller-owned transcript, including tool result links.
 // A partial turn may be useful for inspection but invalid for continuation.
-func ValidateHistory(history []*schema.Message) error { return einowire.ValidateHistory(history) }
+func ValidateHistory(history []Message) error { return einowire.ValidateHistory(history) }
 
 // ValidateEino allows an empty configuration for a preconfigured worker.
 func ValidateEino(m ModelConfig) error {

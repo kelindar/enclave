@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/internal/agent"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/kelindar/enclave/internal/einowire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,7 +109,7 @@ func (c *demoClient) Run(ctx context.Context, req agent.Request, emit agent.Even
 		return agent.Result{Session: ref, StopReason: acp.StopReasonCancelled, Messages: interruptedMessages()}, nil
 	}
 	c.completed++
-	return agent.Result{Session: ref, StopReason: acp.StopReasonEndTurn, Messages: []*schema.Message{schema.UserMessage(prompt), schema.AssistantMessage(prompt, nil)}}, nil
+	return agent.Result{Session: ref, StopReason: acp.StopReasonEndTurn, Messages: []agent.Message{textMessage("user", prompt), textMessage("assistant", prompt)}}, nil
 }
 
 func (c *demoClient) Cancel(_ context.Context, ref agent.SessionRef) error {
@@ -117,12 +117,12 @@ func (c *demoClient) Cancel(_ context.Context, ref agent.SessionRef) error {
 	return nil
 }
 
-func interruptedMessages() []*schema.Message {
-	return []*schema.Message{schema.UserMessage("cancel"), {Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "pending-call", Type: "function", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}}}}
+func interruptedMessages() []agent.Message {
+	return []agent.Message{textMessage("user", "cancel"), {Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "pending-call", Type: "function", Name: "lookup", Arguments: "{}"}}}}
 }
 
 func TestReconcileHistory(t *testing.T) {
-	previous := []*schema.Message{schema.UserMessage("first"), schema.AssistantMessage("answer", nil)}
+	previous := []agent.Message{textMessage("user", "first"), textMessage("assistant", "answer")}
 	partial := interruptedMessages()
 	state := savedState{History: append(previous, partial...)}
 	require.NoError(t, state.reconcileHistory())
@@ -130,18 +130,18 @@ func TestReconcileHistory(t *testing.T) {
 	require.Len(t, state.Interrupted, 1)
 	require.Equal(t, partial, state.Interrupted[0].Messages)
 	// Reusing the history's backing array must not overwrite the archived turn.
-	require.NoError(t, state.record(agent.Result{StopReason: acp.StopReasonEndTurn, Messages: []*schema.Message{schema.UserMessage("next"), schema.AssistantMessage("next answer", nil)}}, nil))
+	require.NoError(t, state.record(agent.Result{StopReason: acp.StopReasonEndTurn, Messages: []agent.Message{textMessage("user", "next"), textMessage("assistant", "next answer")}}, nil))
 	require.Equal(t, partial, state.Interrupted[0].Messages)
 	require.NoError(t, agent.ValidateHistory(state.History))
 }
 
 func TestRecordTurn(t *testing.T) {
 	partial := interruptedMessages()
-	complete := append(append([]*schema.Message(nil), partial...), schema.ToolMessage("value", "pending-call"), schema.AssistantMessage("done", nil))
+	complete := append(append([]agent.Message(nil), partial...), agent.Message{Role: "tool", Content: "value", ToolCallID: "pending-call"}, textMessage("assistant", "done"))
 	for _, tc := range []struct {
 		name      string
 		reason    acp.StopReason
-		messages  []*schema.Message
+		messages  []agent.Message
 		failure   error
 		committed bool
 		wantErr   bool
@@ -150,7 +150,7 @@ func TestRecordTurn(t *testing.T) {
 		{name: "unfinished tool group", reason: acp.StopReasonEndTurn, messages: partial, wantErr: true},
 		{name: "token limit", reason: acp.StopReasonMaxTokens, messages: partial},
 		{name: "iteration limit", reason: acp.StopReasonMaxTurnRequests, messages: partial},
-		{name: "refusal", reason: acp.StopReasonRefusal, messages: []*schema.Message{schema.UserMessage("request"), schema.AssistantMessage("refused", nil)}, committed: true},
+		{name: "refusal", reason: acp.StopReasonRefusal, messages: []agent.Message{textMessage("user", "request"), textMessage("assistant", "refused")}, committed: true},
 		{name: "failure", messages: partial, failure: errors.New("failed"), wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,4 +202,8 @@ func TestInteractiveChat(t *testing.T) {
 	require.Len(t, state.History, 4)
 	require.Equal(t, "first", state.History[0].Content)
 	require.Equal(t, "second", state.History[2].Content)
+}
+
+func textMessage(role, content string) agent.Message {
+	return agent.Message{Role: einowire.Role(role), Content: content}
 }

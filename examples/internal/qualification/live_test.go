@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/driver/cloudflare"
 	"github.com/kelindar/enclave/driver/munito"
@@ -63,7 +62,7 @@ func TestLiveGateway(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 	request := agent.Request{Create: opts, Input: []acp.ContentBlock{acp.TextBlock(os.Getenv("ENCLAVE_AGENT_MCP_PROMPT"))}, Model: agent.ModelConfig{Name: os.Getenv("ENCLAVE_AGENT_MODEL"), BaseURL: os.Getenv("ENCLAVE_AGENT_MODEL_URL"), Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: source("ENCLAVE_AGENT_MODEL")}}, MCPServers: []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "application", Type: "http", Url: os.Getenv("ENCLAVE_AGENT_MCP_URL")}}, Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: source("ENCLAVE_AGENT_MCP")}}}}
-	request.History = []*schema.Message{}
+	request.History = []agent.Message{}
 	if uri := os.Getenv("ENCLAVE_AGENT_MCP_RESOURCE_URI"); uri != "" {
 		request.Input = append(request.Input, acp.ResourceLinkBlock("attachment", uri))
 	}
@@ -207,7 +206,7 @@ func TestLiveEino(t *testing.T) {
 			client, err := agent.New(provider, config)
 			require.NoError(t, err)
 			defer client.Close()
-			request := agent.Request{Sandbox: &ref, History: []*schema.Message{},
+			request := agent.Request{Sandbox: &ref, History: []agent.Message{},
 				Model:      agent.ModelConfig{BaseURL: endpoint + "/v1", Name: "fixture", Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: staticCredential("fixture-model-1")}},
 				MCPServers: []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "fixture", Url: endpoint + "/mcp", Type: "http"}}, Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: staticCredential("fixture-mcp-1")}}},
 			}
@@ -237,8 +236,9 @@ func TestLiveEino(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, fmt.Sprintf("fixture-value-%d", turn), result.Text())
 				require.Len(t, result.Messages, 4)
-				require.Len(t, result.Messages[1].ToolCalls, 1)
-				require.Equal(t, result.Messages[1].ToolCalls[0].ID, result.Messages[2].ToolCallID)
+				call, reply := result.Messages[1], result.Messages[2]
+				require.Len(t, call.ToolCalls, 1)
+				require.Equal(t, call.ToolCalls[0].ID, reply.ToolCallID)
 				if turn == 1 {
 					session = result.Session
 				} else {

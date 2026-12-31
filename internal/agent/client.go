@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
@@ -43,7 +42,7 @@ type Request struct {
 	Input   []acp.ContentBlock
 	// History contains the canonical messages before Input. The caller owns
 	// the transcript and supplies it on every Eino turn, including warm turns.
-	History    []*schema.Message
+	History    []Message
 	Settings   EinoSettings
 	Model      ModelConfig
 	MCPServers []MCPServer
@@ -67,6 +66,8 @@ const (
 // ToolEvent reports a local handler in progress, completed, failed or cancelled.
 // ID matches the ACP tool call. DurationMS is elapsed time at completion.
 type ToolEvent = einowire.ToolEvent
+
+type Message = einowire.Message
 
 type Event struct {
 	Tool       *ToolEvent                     `json:"tool,omitempty"`
@@ -100,8 +101,9 @@ type Result struct {
 	Output     []acp.ContentBlock `json:"output,omitempty"`
 	StopReason acp.StopReason     `json:"stop_reason,omitempty"`
 	Usage      *acp.Usage         `json:"usage,omitempty"`
-	// Messages is the Eino turn delta, including the current user input.
-	Messages []*schema.Message `json:"messages,omitempty"`
+	// Messages contains the worker's messages for this turn, including user input.
+	// Preserve each message intact when appending it to history.
+	Messages []Message `json:"messages,omitempty"`
 }
 
 // Text concatenates text blocks in output order, skipping non-text content.

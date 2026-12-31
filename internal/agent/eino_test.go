@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	schema "github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
@@ -51,7 +50,7 @@ func TestEinoWarmHistory(t *testing.T) {
 
 	first, err := client.Run(t.Context(), Request{
 		Input:    []acp.ContentBlock{acp.TextBlock("first")},
-		History:  []*schema.Message{{Role: schema.User, Content: "before first"}},
+		History:  []Message{textMessage("user", "before first")},
 		Settings: EinoSettings{Instructions: "answer briefly", LocalTools: []string{"filesystem"}},
 	}, nil)
 	require.NoError(t, err)
@@ -60,7 +59,7 @@ func TestEinoWarmHistory(t *testing.T) {
 	second, err := client.Run(t.Context(), Request{
 		Session: &first.Session,
 		Input:   []acp.ContentBlock{acp.TextBlock("second")},
-		History: []*schema.Message{{Role: schema.User, Content: "before second"}},
+		History: []Message{textMessage("user", "before second")},
 	}, nil)
 	require.NoError(t, err)
 	secondPrompt := <-provider.prompt
@@ -70,7 +69,7 @@ func TestEinoWarmHistory(t *testing.T) {
 	require.Equal(t, int32(1), provider.initialized.Load())
 	require.Equal(t, int32(2), provider.prompts.Load())
 	firstPayload := einoPrompt(t, firstPrompt)
-	require.Equal(t, []*schema.Message{{Role: schema.User, Content: "before first"}}, firstPayload.History)
+	require.Equal(t, []Message{textMessage("user", "before first")}, firstPayload.History)
 	require.Equal(t, "answer briefly", firstPayload.Settings.Instructions)
 	require.Equal(t, []string{"filesystem"}, firstPayload.Settings.LocalTools)
 	require.Equal(t, "before second", einoPrompt(t, secondPrompt).History[0].Content)
@@ -78,7 +77,7 @@ func TestEinoWarmHistory(t *testing.T) {
 
 func TestEinoMessageRedaction(t *testing.T) {
 	provider := newEinoFixtureProvider(true)
-	provider.messages = []*schema.Message{{Role: schema.User, Content: "current"}, {Role: schema.Assistant, Content: "reasoning leaked-token"}}
+	provider.messages = []Message{textMessage("user", "current"), decodeMessage(t, `{"role":"assistant","content":"reasoning leaked-token","extension":{"token":"leaked-token","id":9007199254740993}}`)}
 	client, err := New(provider, Config{
 		Cwd:    "/workspace",
 		Launch: EinoLaunch(sandbox.Command{Argv: []string{"fixture"}}),
@@ -94,6 +93,10 @@ func TestEinoMessageRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Messages, 2)
 	require.Equal(t, "reasoning [redacted]", result.Messages[1].Content)
+	raw, err := json.Marshal(result.Messages[1])
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "leaked-token")
+	require.Contains(t, string(raw), `"id":9007199254740993`)
 }
 
 func TestEinoMissingResult(t *testing.T) {
@@ -108,18 +111,18 @@ func TestEinoMissingResult(t *testing.T) {
 
 func TestEinoHistoryGuards(t *testing.T) {
 	for name, tc := range map[string]struct {
-		role schema.RoleType
+		role string
 		eino bool
 		want error
 	}{
 		"invalid role":   {"unknown", true, sandbox.ErrInvalid},
-		"generic worker": {schema.User, false, sandbox.ErrUnsupported},
+		"generic worker": {"user", false, sandbox.ErrUnsupported},
 	} {
 		t.Run(name, func(t *testing.T) {
 			provider := newEinoFixtureProvider(tc.eino)
 			_, err := reusableClient(t, provider, 0).Run(t.Context(), Request{
 				Input:   []acp.ContentBlock{acp.TextBlock("current")},
-				History: []*schema.Message{{Role: tc.role, Content: "prior"}},
+				History: []Message{textMessage(tc.role, "prior")},
 			}, nil)
 			require.ErrorIs(t, err, tc.want)
 			require.Zero(t, provider.prompts.Load())
@@ -205,4 +208,15 @@ func TestWarmWorkerContract(t *testing.T) {
 	require.Equal(t, sandbox.NotDispatched, failureOutcome(t, err))
 	require.Equal(t, int32(1), p.opened.Load())
 	require.Equal(t, int32(2), p.prompts.Load())
+}
+
+func textMessage(role, content string) Message {
+	return Message{Role: einowire.Role(role), Content: content}
+}
+
+func decodeMessage(t *testing.T, raw string) Message {
+	t.Helper()
+	var m Message
+	require.NoError(t, json.Unmarshal([]byte(raw), &m))
+	return m
 }

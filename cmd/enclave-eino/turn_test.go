@@ -34,7 +34,7 @@ func TestModelTermination(t *testing.T) {
 	require.NoError(t, err)
 	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	require.NoError(t, err)
-	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []*schema.Message{}}})
+	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []einowire.Message{}}})
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		finish string
@@ -43,7 +43,7 @@ func TestModelTermination(t *testing.T) {
 		response, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(tc.finish)}, Meta: meta})
 		require.NoError(t, err)
 		require.Equal(t, tc.want, response.StopReason)
-		var result einowire.Result
+		var result einowire.Result[*schema.Message]
 		require.NoError(t, response.Meta.Get(einowire.Key, &result))
 		require.Equal(t, "partial", result.Messages[len(result.Messages)-1].Content)
 	}
