@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/kelindar/bench v0.4.3
-	github.com/kelindar/enclave v0.3.0
+	github.com/kelindar/enclave v0.3.1
 	github.com/kelindar/enclave/driver/cloudflare v0.2.0
 )
 
