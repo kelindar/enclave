@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -124,7 +123,7 @@ func TestWorkerProcess(t *testing.T) {
 	require.ErrorAs(t, err, &authError)
 	require.Equal(t, -32000, authError.Code)
 	require.Equal(t, int32(1), gateway.AuthFailures.Load())
-	limitedMeta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []json.RawMessage{}, Settings: einowire.Settings{MaxSteps: 1}}})
+	limitedMeta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []einowire.Message{}, Settings: einowire.Settings{MaxSteps: 1}}})
 	require.NoError(t, err)
 	limited, err := cold.Prompt(ctx, acp.PromptRequest{SessionId: created.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("turn 1")}, Meta: limitedMeta})
 	require.NoError(t, err)
@@ -236,7 +235,7 @@ func TestWorkerLocalEvents(t *testing.T) {
 	require.NoError(t, err)
 	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	require.NoError(t, err)
-	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []json.RawMessage{}, Settings: einowire.Settings{LocalTools: []string{"shell", "filesystem", "skills"}}}})
+	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []einowire.Message{}, Settings: einowire.Settings{LocalTools: []string{"shell", "filesystem", "skills"}}}})
 	require.NoError(t, err)
 	_, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Meta: meta, Prompt: []acp.ContentBlock{acp.TextBlock("run")}})
 	require.ErrorContains(t, err, "non-zero code 7")

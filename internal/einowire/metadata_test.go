@@ -22,27 +22,25 @@ func TestPrompt(t *testing.T) {
 }
 
 func TestValidateMessages(t *testing.T) {
-	call := json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"call-1","function":{"name":"lookup"}}]}`)
-	reply := json.RawMessage(`{"role":"tool","tool_call_id":"call-1","content":"value"}`)
-	user := json.RawMessage(`{"role":"user","content":"question"}`)
-	for name, messages := range map[string][]json.RawMessage{
+	call := Message{Role: Assistant, ToolCalls: []ToolCall{{ID: "call-1", Name: "lookup"}}}
+	reply := Message{Role: Tool, ToolCallID: "call-1", Content: "value"}
+	user := Message{Role: User, Content: "question"}
+	for name, messages := range map[string][]Message{
 		"unlinked result":                  {reply},
-		"missing result ID":                {json.RawMessage(`{"role":"tool"}`)},
-		"missing call ID":                  {json.RawMessage(`{"role":"assistant","tool_calls":[{"function":{"name":"lookup"}}]}`)},
-		"missing function name":            {json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"call-1"}]}`)},
+		"missing result ID":                {{Role: Tool}},
+		"missing call ID":                  {{Role: Assistant, ToolCalls: []ToolCall{{Name: "lookup"}}}},
+		"missing function name":            {{Role: Assistant, ToolCalls: []ToolCall{{ID: "call-1"}}}},
 		"unresolved call followed by user": {call, user, reply},
 		"reused call ID":                   {call, reply, call},
-		"duplicate call":                   {json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"lookup"}},{"id":"a","function":{"name":"lookup"}}]}`)},
-		"invalid input shape":              {json.RawMessage(`{"role":"user","user_input_multi_content":[{"type":"image_url"}]}`)},
-		"invalid output shape":             {json.RawMessage(`{"role":"assistant","assistant_output_multi_content":[{"type":"reasoning"}]}`)},
-		"invalid legacy shape":             {json.RawMessage(`{"role":"user","multi_content":[{"type":"image_url"}]}`)},
-		"invalid JSON":                     {json.RawMessage(`{`)},
+		"duplicate call":                   {{Role: Assistant, ToolCalls: []ToolCall{call.ToolCalls[0], call.ToolCalls[0]}}},
+		"invalid input shape":              {{Role: User, Parts: []Part{{Type: "image_url"}}}},
+		"invalid output shape":             {{Role: Assistant, Parts: []Part{{Type: "reasoning"}}}},
 	} {
 		t.Run(name, func(t *testing.T) { require.Error(t, ValidateMessages(messages)) })
 	}
-	require.NoError(t, ValidateMessages([]json.RawMessage{user, call, reply}))
-	require.Error(t, ValidateHistory([]json.RawMessage{call}))
-	require.NoError(t, ValidateMessages([]json.RawMessage{call}))
+	require.NoError(t, ValidateMessages([]Message{user, call, reply}))
+	require.Error(t, ValidateHistory([]Message{call}))
+	require.NoError(t, ValidateMessages([]Message{call}))
 }
 
 func TestTranscriptParts(t *testing.T) {
@@ -50,6 +48,8 @@ func TestTranscriptParts(t *testing.T) {
 		raw   string
 		valid bool
 	}{
+		{`{"role":"user","multi_content":[{"type":"image_url"}]}`, false},
+		{`{"role":"assistant","user_input_multi_content":[{"type":"text"}]}`, false},
 		{`{"role":"user","multi_content":[{"type":"image_url","image_url":{"uri":"file://x"}}]}`, true},
 		{`{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"base64data":"AA=="}}]}`, true},
 		{`{"role":"assistant","assistant_output_multi_content":[{"type":"reasoning","reasoning":{"text":"ok"}}]}`, true},
@@ -59,7 +59,11 @@ func TestTranscriptParts(t *testing.T) {
 		{`{"role":"system","tool_call_id":"unexpected"}`, false},
 		{`{"role":"user","tool_calls":[{"id":"unexpected"}]}`, false},
 	} {
-		err := ValidateHistory([]json.RawMessage{json.RawMessage(tc.raw)})
+		var m Message
+		err := json.Unmarshal([]byte(tc.raw), &m)
+		if err == nil {
+			err = ValidateHistory([]Message{m})
+		}
 		require.Equal(t, tc.valid, err == nil, tc.raw)
 	}
 }

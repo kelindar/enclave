@@ -284,7 +284,7 @@ func runPrompts(ctx context.Context, client turnClient, state *savedState, reque
 			request.Create = sandbox.CreateOptions{}
 			request.Session = &ref
 		}
-		request.History = append([]json.RawMessage{}, state.History...)
+		request.History = append([]agent.Message{}, state.History...)
 		if len(requests) > 1 {
 			fmt.Printf("\nTurn %d\n", i+1)
 		}
@@ -353,14 +353,14 @@ type savedState struct {
 	incomplete bool             // current invocation only, including earlier chat turns
 
 	Session     agent.SessionRef
-	History     []json.RawMessage
+	History     []agent.Message
 	Interrupted []interruptedTurn `json:",omitempty"`
 }
 
 type interruptedTurn struct {
 	TurnID     string         `json:",omitempty"`
 	StopReason acp.StopReason `json:",omitempty"`
-	Messages   []json.RawMessage
+	Messages   []agent.Message
 }
 
 func (s *savedState) record(result agent.Result, err error) error {
@@ -385,9 +385,8 @@ func (s *savedState) reconcileHistory() error {
 		return err
 	}
 	for i := len(s.History) - 1; i >= 0; i-- {
-		var m struct{ Role string }
-		if json.Unmarshal(s.History[i], &m) == nil && m.Role == "user" && agent.ValidateHistory(s.History[:i]) == nil {
-			s.Interrupted = append(s.Interrupted, interruptedTurn{Messages: append([]json.RawMessage(nil), s.History[i:]...)})
+		if s.History[i].Role == "user" && agent.ValidateHistory(s.History[:i]) == nil {
+			s.Interrupted = append(s.Interrupted, interruptedTurn{Messages: append([]agent.Message(nil), s.History[i:]...)})
 			s.History = s.History[:i]
 			return nil
 		}

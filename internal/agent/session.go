@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"sync"
 
@@ -18,12 +17,12 @@ type Session struct {
 	mu      sync.Mutex
 	ref     SessionRef
 	running bool
-	history []json.RawMessage
+	history []Message
 }
 
 // NewSession starts a conversation in an existing sandbox on the first Run.
 func (c *Client) NewSession(box sandbox.SandboxRef) *Session {
-	return &Session{client: c, ref: SessionRef{Sandbox: box}, history: []json.RawMessage{}}
+	return &Session{client: c, ref: SessionRef{Sandbox: box}, history: []Message{}}
 }
 
 // OpenSession binds a saved reference. The first Run resumes it remotely.

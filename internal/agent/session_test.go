@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/kelindar/enclave/internal/einowire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,7 +52,7 @@ func TestSessionHistory(t *testing.T) {
 	for _, history := range []string{"original", "edited"} {
 		t.Run(history, func(t *testing.T) {
 			req := Text("continue")
-			req.History = []json.RawMessage{textMessage("user", history)}
+			req.History = []Message{textMessage("user", history)}
 			_, err := s.Run(t.Context(), req, nil)
 			require.NoError(t, err)
 			require.Equal(t, req.History, einoPrompt(t, <-p.prompt).History)
@@ -80,9 +80,9 @@ func TestSessionPersistence(t *testing.T) {
 
 func TestTextHistory(t *testing.T) {
 	p := newEinoFixtureProvider(true)
-	p.messages = []json.RawMessage{
+	p.messages = []Message{
 		textMessage("user", "first"),
-		json.RawMessage(`{"role":"assistant","content":"ok","extension":{"id":9007199254740993}}`),
+		decodeMessage(t, `{"role":"assistant","content":"ok","extension":{"id":9007199254740993}}`),
 	}
 	client := reusableClient(t, p, time.Minute)
 	client.config.Launch.Eino = true
@@ -121,10 +121,10 @@ func TestEditedContinuation(t *testing.T) {
 			req.Session = nil
 		}
 		req.TurnID = id
-		req.History = []json.RawMessage{
-			json.RawMessage(fmt.Sprintf(`{"role":"user","user_input_multi_content":[{"type":"text","text":%q},{"type":"image_url","image":{"url":%q}}]}`, id, url)),
-			json.RawMessage(fmt.Sprintf(`{"role":"assistant","tool_calls":[{"id":"call-%s","type":"function","function":{"name":"lookup","arguments":"{}"}}]}`, id)),
-			json.RawMessage(fmt.Sprintf(`{"role":"tool","tool_call_id":"call-%s","content":"edited-%s"}`, id, id)),
+		req.History = []Message{
+			{Role: "user", Parts: []einowire.Part{{Type: "text", Text: id}, {Type: "image_url", Image: &einowire.Media{URL: &url}}}},
+			{Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "call-" + id, Type: "function", Name: "lookup", Arguments: "{}"}}},
+			{Role: "tool", ToolCallID: "call-" + id, Content: "edited-" + id},
 			textMessage("assistant", "approved-"+id),
 		}
 		var ids []string
@@ -241,7 +241,7 @@ func TestConcurrentSessions(t *testing.T) {
 	<-p.prompt
 	p.blockSession = ""
 	first.TurnID = "after"
-	first.History = []json.RawMessage{textMessage("user", "approved")}
+	first.History = []Message{textMessage("user", "approved")}
 	_, err = c.Run(ctx, first, nil)
 	require.NoError(t, err)
 	require.Equal(t, first.History, einoPrompt(t, <-p.prompt).History)

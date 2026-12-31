@@ -6,7 +6,31 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	runner "github.com/kelindar/enclave/internal/agent"
+	"github.com/kelindar/enclave/internal/einowire"
 )
+
+// Message holds Role, Content, ToolCallID, ToolCalls and Parts. Save whole
+// messages to retain provider metadata. Copies share slices and media pointers.
+type Message = einowire.Message
+
+// Role identifies a message author.
+type Role = einowire.Role
+
+const (
+	System    = einowire.System
+	User      = einowire.User
+	Assistant = einowire.Assistant
+	Tool      = einowire.Tool
+)
+
+// ToolCall describes a function invocation and its JSON arguments.
+type ToolCall = einowire.ToolCall
+
+// Part is one block of multimodal message content.
+type Part = einowire.Part
+
+// Media describes a URL or inline base64 attachment.
+type Media = einowire.Media
 
 // Ref identifies a conversation in its owning sandbox.
 type Ref = runner.SessionRef

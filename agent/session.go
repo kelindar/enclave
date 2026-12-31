@@ -3,7 +3,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave"
@@ -13,11 +12,11 @@ import (
 
 // Turn carries structured prompt content and optional authoritative history.
 // A non-nil History selects caller-owned history for this and all future Eino turns.
-// Start with []json.RawMessage{} and append Result.Messages after each completed turn.
+// Start with []Message{} and append Result.Messages after each completed turn.
 type Turn struct {
 	ID      string
 	Input   []acp.ContentBlock
-	History []json.RawMessage
+	History []Message
 }
 
 // Session owns its worker connection. Use one session at a time per sandbox

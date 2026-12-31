@@ -14,6 +14,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/kelindar/enclave/internal/einowire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,7 +34,7 @@ type fixtureProvider struct {
 	eino                                  bool
 	workerCaps                            map[string]any
 	prompt                                chan json.RawMessage
-	messages                              []json.RawMessage
+	messages                              []Message
 	sendMessages                          bool
 }
 
@@ -176,7 +177,7 @@ func (p *fixtureProvider) serve(conn net.Conn, cmd sandbox.Command) {
 				if p.sendMessages {
 					messages := p.messages
 					if messages == nil {
-						messages = []json.RawMessage{textMessage("user", "current"), textMessage("assistant", "ok")}
+						messages = []Message{textMessage("user", "current"), textMessage("assistant", "ok")}
 					}
 					result["_meta"] = map[string]any{"enclave.dev/eino": map[string]any{"messages": messages}}
 				}
@@ -214,7 +215,7 @@ func (p *fixtureProvider) serve(conn net.Conn, cmd sandbox.Command) {
 			if pending != nil {
 				result := map[string]any{"stopReason": "cancelled"}
 				if p.eino {
-					result["_meta"] = map[string]any{"enclave.dev/eino": map[string]any{"messages": []json.RawMessage{textMessage("user", "cancelled"), json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"unfinished","function":{"name":"lookup"}}]}`)}}}
+					result["_meta"] = map[string]any{"enclave.dev/eino": map[string]any{"messages": []Message{textMessage("user", "cancelled"), {Role: "assistant", ToolCalls: []einowire.ToolCall{{ID: "unfinished", Name: "lookup"}}}}}}
 				}
 				if !respond(pending, result) {
 					return

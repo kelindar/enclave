@@ -62,7 +62,7 @@ func TestLiveGateway(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 	request := agent.Request{Create: opts, Input: []acp.ContentBlock{acp.TextBlock(os.Getenv("ENCLAVE_AGENT_MCP_PROMPT"))}, Model: agent.ModelConfig{Name: os.Getenv("ENCLAVE_AGENT_MODEL"), BaseURL: os.Getenv("ENCLAVE_AGENT_MODEL_URL"), Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: source("ENCLAVE_AGENT_MODEL")}}, MCPServers: []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "application", Type: "http", Url: os.Getenv("ENCLAVE_AGENT_MCP_URL")}}, Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: source("ENCLAVE_AGENT_MCP")}}}}
-	request.History = []json.RawMessage{}
+	request.History = []agent.Message{}
 	if uri := os.Getenv("ENCLAVE_AGENT_MCP_RESOURCE_URI"); uri != "" {
 		request.Input = append(request.Input, acp.ResourceLinkBlock("attachment", uri))
 	}
@@ -206,7 +206,7 @@ func TestLiveEino(t *testing.T) {
 			client, err := agent.New(provider, config)
 			require.NoError(t, err)
 			defer client.Close()
-			request := agent.Request{Sandbox: &ref, History: []json.RawMessage{},
+			request := agent.Request{Sandbox: &ref, History: []agent.Message{},
 				Model:      agent.ModelConfig{BaseURL: endpoint + "/v1", Name: "fixture", Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: staticCredential("fixture-model-1")}},
 				MCPServers: []agent.MCPServer{{Server: acp.McpServer{Http: &acp.McpServerHttpInline{Name: "fixture", Url: endpoint + "/mcp", Type: "http"}}, Auth: agent.EndpointCredential{Delivery: agent.Internal, Source: staticCredential("fixture-mcp-1")}}},
 			}
@@ -236,16 +236,9 @@ func TestLiveEino(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, fmt.Sprintf("fixture-value-%d", turn), result.Text())
 				require.Len(t, result.Messages, 4)
-				var call struct {
-					Calls []struct{ ID string } `json:"tool_calls"`
-				}
-				var reply struct {
-					ID string `json:"tool_call_id"`
-				}
-				require.NoError(t, json.Unmarshal(result.Messages[1], &call))
-				require.NoError(t, json.Unmarshal(result.Messages[2], &reply))
-				require.Len(t, call.Calls, 1)
-				require.Equal(t, call.Calls[0].ID, reply.ID)
+				call, reply := result.Messages[1], result.Messages[2]
+				require.Len(t, call.ToolCalls, 1)
+				require.Equal(t, call.ToolCalls[0].ID, reply.ToolCallID)
 				if turn == 1 {
 					session = result.Session
 				} else {
@@ -478,7 +471,7 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 		req.Outbound = nil
 		req.History = append(req.History, result.Messages...)
 		require.NoError(t, agent.ValidateHistory(req.History))
-		editLastMessage(t, req.History, "caller-history "+result.Text())
+		req.History[len(req.History)-1].Content = "caller-history " + result.Text()
 		ref := result.Session.Sandbox
 		if n != 2 {
 			probed.Store(false)
@@ -512,7 +505,7 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 			require.True(t, cold.Complete() && gateway.SawHistory.Load())
 			req.History = append(req.History, cold.Messages...)
 			require.NoError(t, agent.ValidateHistory(req.History))
-			editLastMessage(t, req.History, "caller-history "+cold.Text())
+			req.History[len(req.History)-1].Content = "caller-history " + cold.Text()
 			_, err = run(ctx, "auth-turn")
 			require.ErrorIs(t, err, sandbox.ErrAuth)
 			req.Outbound = bind(1)
@@ -534,15 +527,4 @@ func TestLiveUpstashSnapshot(t *testing.T) {
 			remove(ref)
 		}
 	}
-}
-
-func editLastMessage(t *testing.T, history []json.RawMessage, text string) {
-	t.Helper()
-	last := len(history) - 1
-	var m map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(history[last], &m))
-	m["content"], _ = json.Marshal(text)
-	var err error
-	history[last], err = json.Marshal(m)
-	require.NoError(t, err)
 }

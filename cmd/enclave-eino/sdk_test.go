@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -62,7 +61,7 @@ func (w *pipeWorker) Wait() (sandbox.Result, error) {
 
 type testChat struct {
 	ref                    agent.Ref
-	history                []json.RawMessage
+	history                []agent.Message
 	ids, statuses, commits []string
 }
 
@@ -77,7 +76,7 @@ func (c *testChat) Publish(_ context.Context, e agent.Event) error {
 	}
 	return nil
 }
-func (c *testChat) Commit(_ context.Context, id string, delta []json.RawMessage) error {
+func (c *testChat) Commit(_ context.Context, id string, delta []agent.Message) error {
 	c.commits = append(c.commits, id)
 	c.history = append(c.history, delta...)
 	return nil
@@ -110,7 +109,7 @@ func TestChatRunnerDisconnect(t *testing.T) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	chat := &testChat{history: []json.RawMessage{}}
+	chat := &testChat{history: []agent.Message{}}
 	first, err := chatrunner.Run(ctx, chat, c, "first", []acp.ContentBlock{acp.TextBlock("turn 1")}, chat.history)
 	require.Equal(t, first.Session, chat.ref)
 	require.Equal(t, first.Messages, chat.history)

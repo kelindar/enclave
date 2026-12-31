@@ -3,7 +3,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"path"
 	"strings"
@@ -43,7 +42,7 @@ type Request struct {
 	Input   []acp.ContentBlock
 	// History contains the canonical messages before Input. The caller owns
 	// the transcript and supplies it on every Eino turn, including warm turns.
-	History    []json.RawMessage
+	History    []Message
 	Settings   EinoSettings
 	Model      ModelConfig
 	MCPServers []MCPServer
@@ -67,6 +66,8 @@ const (
 // ToolEvent reports a local handler in progress, completed, failed or cancelled.
 // ID matches the ACP tool call. DurationMS is elapsed time at completion.
 type ToolEvent = einowire.ToolEvent
+
+type Message = einowire.Message
 
 type Event struct {
 	Tool       *ToolEvent                     `json:"tool,omitempty"`
@@ -100,9 +101,9 @@ type Result struct {
 	Output     []acp.ContentBlock `json:"output,omitempty"`
 	StopReason acp.StopReason     `json:"stop_reason,omitempty"`
 	Usage      *acp.Usage         `json:"usage,omitempty"`
-	// Messages contains the worker's JSON messages for this turn, including user input.
+	// Messages contains the worker's messages for this turn, including user input.
 	// Preserve each message intact when appending it to history.
-	Messages []json.RawMessage `json:"messages,omitempty"`
+	Messages []Message `json:"messages,omitempty"`
 }
 
 // Text concatenates text blocks in output order, skipping non-text content.

@@ -4,7 +4,6 @@ package chatrunner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -16,12 +15,12 @@ import (
 type Chat interface {
 	SaveSession(context.Context, agent.Ref) error
 	Publish(context.Context, agent.Event) error
-	Commit(context.Context, string, []json.RawMessage) error
+	Commit(context.Context, string, []agent.Message) error
 }
 
 // Run executes one admitted turn. Supply a non-nil empty history for a new
 // chat. Inspect the result on interruption. Never blindly retry a failed turn.
-func Run(ctx context.Context, chat Chat, session *agent.Session, id string, input []acp.ContentBlock, history []json.RawMessage) (agent.Result, error) {
+func Run(ctx context.Context, chat Chat, session *agent.Session, id string, input []acp.ContentBlock, history []agent.Message) (agent.Result, error) {
 	if id == "" || history == nil {
 		return agent.Result{}, errors.New("execution ID and chat history are required")
 	}

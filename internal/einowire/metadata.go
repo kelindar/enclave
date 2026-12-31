@@ -59,8 +59,8 @@ type Settings struct {
 }
 
 type Prompt struct {
-	History  []json.RawMessage `json:"history"`
-	Settings Settings          `json:"settings"`
+	History  []Message `json:"history"`
+	Settings Settings  `json:"settings"`
 }
 
 type Result[T any] struct {
@@ -95,7 +95,7 @@ func DecodePrompt(meta acp.Meta) (Prompt, error) {
 	return p, p.Validate()
 }
 
-func ValidateMessages(messages []json.RawMessage) error {
+func ValidateMessages(messages []Message) error {
 	return validateMessages(messages, false)
 }
 
@@ -103,36 +103,14 @@ func ValidateMessages(messages []json.RawMessage) error {
 // transcript to have a corresponding tool result. A returned turn delta may
 // end with an interrupted assistant call, so ValidateMessages leaves that
 // final group open for the caller to handle.
-func ValidateHistory(messages []json.RawMessage) error {
+func ValidateHistory(messages []Message) error {
 	return validateMessages(messages, true)
 }
 
-// Decode only the fields required for validation. Forward the original JSON
-// so provider-specific fields and large numbers survive a round trip.
-type message struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	ToolCallID string `json:"tool_call_id"`
-	ToolCalls  []struct {
-		ID       string `json:"id"`
-		Function struct {
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"function"`
-	} `json:"tool_calls"`
-	Legacy []part `json:"multi_content"`
-	Input  []part `json:"user_input_multi_content"`
-	Output []part `json:"assistant_output_multi_content"`
-}
-
-func validateMessages(messages []json.RawMessage, complete bool) error {
+func validateMessages(messages []Message, complete bool) error {
 	calls := make(map[string]bool) // true until the corresponding result arrives
 	pending := 0
-	for _, raw := range messages {
-		var m message
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return err
-		}
+	for _, m := range messages {
 		if pending != 0 && m.Role != "tool" {
 			return errors.New("unresolved tool calls must be followed by tool results")
 		}
@@ -142,14 +120,11 @@ func validateMessages(messages []json.RawMessage, complete bool) error {
 		if m.Role != "assistant" && len(m.ToolCalls) > 0 {
 			return errors.New("only assistant messages can call tools")
 		}
-		if m.Role != "user" && len(m.Input) > 0 || m.Role != "assistant" && len(m.Output) > 0 {
-			return errors.New("unsupported content for transcript role")
-		}
 		switch m.Role {
 		case "user", "system":
 		case "assistant":
 			for _, call := range m.ToolCalls {
-				if call.ID == "" || call.Function.Name == "" {
+				if call.ID == "" || call.Name == "" {
 					return errors.New("tool call requires an ID and function name")
 				}
 				if _, seen := calls[call.ID]; seen {
@@ -159,7 +134,7 @@ func validateMessages(messages []json.RawMessage, complete bool) error {
 				pending++
 			}
 		case "tool":
-			if len(m.Legacy) > 0 {
+			if len(m.Parts) > 0 {
 				return errors.New("tool message contains unsupported fields")
 			}
 			if !calls[m.ToolCallID] {
@@ -170,19 +145,9 @@ func validateMessages(messages []json.RawMessage, complete bool) error {
 		default:
 			return errors.New("invalid transcript role")
 		}
-		for _, p := range m.Legacy {
-			if !p.valid("legacy") {
-				return errors.New("invalid legacy content part")
-			}
-		}
-		for _, p := range m.Input {
-			if !p.valid("input") {
-				return errors.New("invalid input content part")
-			}
-		}
-		for _, p := range m.Output {
-			if !p.valid("output") {
-				return errors.New("invalid output content part")
+		for _, p := range m.Parts {
+			if !p.valid(p.kind(m.Role)) {
+				return errors.New("invalid transcript content part")
 			}
 		}
 	}
@@ -192,29 +157,8 @@ func validateMessages(messages []json.RawMessage, complete bool) error {
 	return nil
 }
 
-type source struct {
-	URL  *string `json:"url"`
-	URI  string  `json:"uri"`
-	Data *string `json:"base64data"`
-}
-
-type part struct {
-	Type                      string `json:"type"`
-	Text                      string `json:"text"`
-	Image, Audio, Video, File *source
-	ImageURL                  *source   `json:"image_url"`
-	AudioURL                  *source   `json:"audio_url"`
-	VideoURL                  *source   `json:"video_url"`
-	FileURL                   *source   `json:"file_url"`
-	Reasoning                 *struct{} `json:"reasoning"`
-	Search                    *struct{} `json:"tool_search_result"`
-}
-
-func (p part) valid(kind string) bool {
-	media := [4]*source{p.Image, p.Audio, p.Video, p.File}
-	if kind == "legacy" {
-		media = [4]*source{p.ImageURL, p.AudioURL, p.VideoURL, p.FileURL}
-	}
+func (p Part) valid(kind string) bool {
+	media := [4]*Media{p.Image, p.Audio, p.Video, p.File}
 	types := [...]string{"image_url", "audio_url", "video_url", "file_url"}
 	for i, src := range media {
 		if (src != nil) != (p.Type == types[i]) {
@@ -224,27 +168,28 @@ func (p part) valid(kind string) bool {
 			continue
 		}
 		url := src.URL != nil && *src.URL != ""
-		if kind == "legacy" {
+		if kind == "multi_content" {
 			if url == (src.URI != "") {
 				return false
 			}
-		} else if src.Data != nil {
-			if *src.Data == "" || src.URL != nil {
+		} else if src.Base64Data != nil {
+			if *src.Base64Data == "" || src.URL != nil {
 				return false
 			}
 		} else if !url {
 			return false
 		}
 	}
-	if p.Reasoning != nil || p.Search != nil {
-		return p.Text == "" && (kind == "output" && p.Type == "reasoning" && p.Reasoning != nil && p.Search == nil ||
-			kind == "input" && p.Type == "tool_search_result" && p.Search != nil && p.Reasoning == nil)
+	reason, search := p.extra["reasoning"], p.extra["tool_search_result"]
+	if reason != nil || search != nil {
+		return p.Text == "" && (kind == "assistant_output_multi_content" && p.Type == "reasoning" && len(reason) > 0 && reason[0] == '{' && search == nil ||
+			kind == "user_input_multi_content" && p.Type == "tool_search_result" && len(search) > 0 && search[0] == '{' && reason == nil)
 	}
 	switch p.Type {
 	case "text", "image_url", "audio_url", "video_url":
 		return true
 	case "file_url":
-		return kind != "output"
+		return kind != "assistant_output_multi_content"
 	default:
 		return false
 	}

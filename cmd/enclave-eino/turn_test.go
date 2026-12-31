@@ -34,7 +34,7 @@ func TestModelTermination(t *testing.T) {
 	require.NoError(t, err)
 	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	require.NoError(t, err)
-	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []json.RawMessage{}}})
+	meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: []einowire.Message{}}})
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		finish string

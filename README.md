@@ -255,7 +255,7 @@ Closing a session releases the worker connection and leaves the sandbox intact.
 empty, non-nil slice for a new conversation or load the saved JSON array.
 
 ```go
-history := []json.RawMessage{}
+history := []agent.Message{}
 result, err := session.Turn(ctx, agent.Turn{ID: id, Input: blocks, History: history}, onEvent)
 if err == nil && result.Complete() {
     history = append(history, result.Messages...)
@@ -265,8 +265,9 @@ if err == nil && result.Complete() {
 Save the updated history once per completed turn and keep retained messages
 immutable. Each delta includes the user input. When upgrading from v0.2.0,
 change `Turn.History` and `Result.Messages` consumers from `[]*schema.Message`
-to `[]json.RawMessage` from `encoding/json`. Existing JSON transcripts load
-directly. Keep each message intact to preserve tool calls and attachments.
+to `[]agent.Message`. Existing JSON transcripts load
+directly. Access `msg.Role`, `msg.Content`, `msg.Parts`, and `msg.ToolCalls` without decoding JSON.
+Save whole messages to preserve provider metadata and tool result links.
 
 After a restart, call `enclave.Open(ctx, provider, saved.Sandbox)` followed
 by `agent.Open(box, saved, opts...)`. Supply a non-nil transcript on the

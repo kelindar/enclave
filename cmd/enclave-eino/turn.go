@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -27,12 +26,13 @@ func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.Promp
 	if err != nil {
 		return acp.PromptResponse{}, acp.NewInvalidParams(nil)
 	}
-	messages := make([]*schema.Message, len(meta.History), len(meta.History)+1)
-	for i, raw := range meta.History {
-		if err := json.Unmarshal(raw, &messages[i]); err != nil {
-			return acp.PromptResponse{}, acp.NewInvalidParams(nil)
-		}
+	var history struct {
+		History []*schema.Message `json:"history"`
 	}
+	if err := req.Meta.Get(einowire.Key, &history); err != nil {
+		return acp.PromptResponse{}, acp.NewInvalidParams(nil)
+	}
+	messages := history.History
 	ctx, err = turnContext(ctx, req.Meta)
 	if err != nil {
 		return acp.PromptResponse{}, err
