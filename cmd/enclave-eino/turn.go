@@ -9,7 +9,6 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/kelindar/enclave/internal/einowire"
 )
 
 func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.PromptResponse, err error) {
@@ -22,17 +21,10 @@ func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.Promp
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	meta, err := einowire.DecodePrompt(req.Meta)
+	meta, err := decodePrompt(req.Meta)
 	if err != nil {
 		return acp.PromptResponse{}, acp.NewInvalidParams(nil)
 	}
-	var history struct {
-		History []*schema.Message `json:"history"`
-	}
-	if err := req.Meta.Get(einowire.Key, &history); err != nil {
-		return acp.PromptResponse{}, acp.NewInvalidParams(nil)
-	}
-	messages := history.History
 	ctx, err = turnContext(ctx, req.Meta)
 	if err != nil {
 		return acp.PromptResponse{}, err
@@ -52,7 +44,7 @@ func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.Promp
 		user.Content = ""
 		user.UserInputMultiContent = parts
 	}
-	messages = append(messages, user)
+	messages := append(meta.History, user)
 	chatModel, err := newModel(ctx, meta.Settings.Temperature)
 	if err != nil {
 		return acp.PromptResponse{}, err
