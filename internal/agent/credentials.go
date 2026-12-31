@@ -112,12 +112,8 @@ func validateCredential(auth EndpointCredential, endpoint string) error {
 	case auth.Delivery != Internal && auth.Delivery != External:
 		return sandbox.Invalid("select credential delivery")
 	}
-	parsed, err := url.Parse(endpoint)
-	switch {
-	case err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "":
-		return sandbox.Invalid("validate credential endpoint")
-	case auth.Delivery == External && parsed.Port() != "" && parsed.Port() != "443":
-		return sandbox.Unsupported("configure external HTTPS port")
+	if err := validateEndpoint(endpoint, auth.Delivery); err != nil {
+		return err
 	}
 	for _, char := range auth.Header {
 		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~", char) {
@@ -127,17 +123,28 @@ func validateCredential(auth EndpointCredential, endpoint string) error {
 	return nil
 }
 
+func validateEndpoint(endpoint string, delivery Delivery) error {
+	parsed, err := url.Parse(endpoint)
+	switch {
+	case err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "":
+		return sandbox.Invalid("validate credential endpoint")
+	case delivery == External && parsed.Port() != "" && parsed.Port() != "443":
+		return sandbox.Unsupported("configure external HTTPS port")
+	}
+	return nil
+}
+
 func (out *resolvedCredentials) resolveFor(ctx context.Context, req Request, minimum time.Duration, delivery Delivery) error {
 	if delivery == External && req.Outbound != nil {
 		out.headers = make(map[string]map[string]string)
 	}
-	resolve := func(auth EndpointCredential, endpoint string) (Token, string, string, error) {
+	resolve := func(auth EndpointCredential, endpoint string) (Token, error) {
 		if auth.Delivery != delivery {
-			return Token{}, "", "", nil
+			return Token{}, nil
 		}
 		return out.resolve(ctx, auth, endpoint, minimum)
 	}
-	model, _, _, err := resolve(req.Model.Auth, req.Model.BaseURL)
+	model, err := resolve(req.Model.Auth, req.Model.BaseURL)
 	if err != nil {
 		return err
 	}
@@ -145,33 +152,42 @@ func (out *resolvedCredentials) resolveFor(ctx context.Context, req Request, min
 		out.model = model
 	}
 	for _, item := range req.MCPServers {
-		server := item.Server
-		_, name, value, err := resolve(item.Auth, mcpEndpoint(server))
+		token, err := resolve(item.Auth, mcpEndpoint(item.Server))
 		if err != nil {
 			return err
 		}
-		switch {
-		case delivery != Internal:
-			continue
-		case name != "" && server.Http != nil:
-			copy := *server.Http
-			copy.Headers = withHeader(copy.Headers, name, value)
-			server.Http = &copy
-		case name != "":
-			copy := *server.Sse
-			copy.Headers = withHeader(copy.Headers, name, value)
-			server.Sse = &copy
+		if delivery == Internal {
+			out.mcp = append(out.mcp, item.withToken(token))
 		}
-		out.mcp = append(out.mcp, server)
 	}
-	if delivery == External {
-		for _, auth := range req.Outbound {
-			if _, _, _, err := resolve(auth, auth.URL); err != nil {
-				return err
-			}
+	if delivery == Internal {
+		return nil
+	}
+	for _, auth := range req.Outbound {
+		if _, err := resolve(auth, auth.URL); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// Replace the configured header on a copy, leaving the caller's server intact.
+func (item MCPServer) withToken(token Token) acp.McpServer {
+	server := item.Server
+	if token.Value == "" {
+		return server
+	}
+	name, value := httpwire.CredentialHeader(item.Auth.Header, token.Value)
+	if server.Http != nil {
+		http := *server.Http
+		http.Headers = withHeader(http.Headers, name, value)
+		server.Http = &http
+	} else {
+		sse := *server.Sse
+		sse.Headers = withHeader(sse.Headers, name, value)
+		server.Sse = &sse
+	}
+	return server
 }
 
 // A zero deadline means the binding has no expiry.
@@ -221,10 +237,8 @@ func validateMCP(server acp.McpServer) error {
 	if server.Acp != nil {
 		return sandbox.Unsupported("configure ACP MCP transport")
 	}
-	for _, h := range headers {
-		if strings.EqualFold(h.Name, einowire.TurnHeader) {
-			return sandbox.Invalid("reserved turn header")
-		}
+	if err := validateHeaders(headers); err != nil {
+		return err
 	}
 	if count != 1 {
 		return sandbox.Invalid("validate MCP server")
@@ -232,41 +246,62 @@ func validateMCP(server acp.McpServer) error {
 	return nil
 }
 
-func (out *resolvedCredentials) resolve(ctx context.Context, auth EndpointCredential, endpointURL string, minimum time.Duration) (Token, string, string, error) {
+func validateHeaders(headers []acp.HttpHeader) error {
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, einowire.TurnHeader) {
+			return sandbox.Invalid("reserved turn header")
+		}
+	}
+	return nil
+}
+
+func (auth EndpointCredential) token(ctx context.Context, minimum time.Duration) (Token, error) {
 	var zero Token
 	token, err := auth.Source.Token(ctx)
 	if err != nil {
-		return zero, "", "", failure("resolve endpoint credential", sandbox.ErrAuth, sandbox.NotDispatched, nil)
+		return zero, failure("resolve endpoint credential", sandbox.ErrAuth, sandbox.NotDispatched, nil)
 	}
 	if !token.ExpiresAt.After(time.Now().Add(minimum)) && ctx.Err() == nil {
 		// A source that caches a token can issue a replacement when called
 		// again. Bound this attempt; invalid credentials must fail before dispatch.
 		token, err = auth.Source.Token(ctx)
 		if err != nil {
-			return zero, "", "", failure("renew endpoint credential", sandbox.ErrAuth, sandbox.NotDispatched, nil)
+			return zero, failure("renew endpoint credential", sandbox.ErrAuth, sandbox.NotDispatched, nil)
 		}
 	}
 	if token.Value == "" || strings.ContainsAny(token.Value, "\r\n\x00") || !token.ExpiresAt.After(time.Now().Add(minimum)) {
-		return zero, "", "", failure("validate endpoint credential expiration", sandbox.ErrAuth, sandbox.NotDispatched, nil)
+		return zero, failure("validate endpoint credential expiration", sandbox.ErrAuth, sandbox.NotDispatched, nil)
 	}
-	name, value := httpwire.CredentialHeader(auth.Header, token.Value)
+	return token, nil
+}
+
+func (out *resolvedCredentials) resolve(ctx context.Context, auth EndpointCredential, endpointURL string, minimum time.Duration) (Token, error) {
+	token, err := auth.token(ctx, minimum)
+	if err != nil {
+		return Token{}, err
+	}
 	out.secrets = append(out.secrets, token.Value)
 	out.limitExpiry(token.ExpiresAt)
-	if auth.Delivery == External {
-		endpoint, _ := url.Parse(endpointURL) // validated before credential resolution
-		host := strings.ToLower(endpoint.Hostname())
-		if out.headers == nil {
-			out.headers = make(map[string]map[string]string)
-		}
-		if out.headers[host] == nil {
-			out.headers[host] = make(map[string]string)
-		}
-		if old, exists := out.headers[host][name]; exists && old != value {
-			return zero, "", "", failure("configure conflicting outbound header", sandbox.ErrConflict, sandbox.NotDispatched, nil)
-		}
-		out.headers[host][name] = value
+	if auth.Delivery == Internal {
+		return token, nil
 	}
-	return token, name, value, nil
+	endpoint, err := url.Parse(endpointURL)
+	if err != nil {
+		return Token{}, sandbox.Invalid("validate credential endpoint")
+	}
+	name, value := httpwire.CredentialHeader(auth.Header, token.Value)
+	host := strings.ToLower(endpoint.Hostname())
+	if out.headers == nil {
+		out.headers = make(map[string]map[string]string)
+	}
+	if out.headers[host] == nil {
+		out.headers[host] = make(map[string]string)
+	}
+	if old, exists := out.headers[host][name]; exists && old != value {
+		return Token{}, failure("configure conflicting outbound header", sandbox.ErrConflict, sandbox.NotDispatched, nil)
+	}
+	out.headers[host][name] = value
+	return token, nil
 }
 
 func withHeader(headers []acp.HttpHeader, name, value string) []acp.HttpHeader {
@@ -279,14 +314,18 @@ func withHeader(headers []acp.HttpHeader, name, value string) []acp.HttpHeader {
 	return append(out, acp.HttpHeader{Name: name, Value: value})
 }
 
-func validateCapabilities(input []acp.ContentBlock, mcp []acp.McpServer, caps acp.AgentCapabilities) error {
-	for _, server := range mcp {
-		if server.Http != nil && !caps.McpCapabilities.Http || server.Sse != nil && !caps.McpCapabilities.Sse || server.Acp != nil && !caps.McpCapabilities.Acp {
+func validateTransports(servers []acp.McpServer, caps acp.McpCapabilities) error {
+	for _, server := range servers {
+		if server.Http != nil && !caps.Http || server.Sse != nil && !caps.Sse || server.Acp != nil && !caps.Acp {
 			return sandbox.Unsupported("negotiate MCP transport")
 		}
 	}
+	return nil
+}
+
+func validateContent(input []acp.ContentBlock, caps acp.PromptCapabilities) error {
 	for _, part := range input {
-		if part.Image != nil && !caps.PromptCapabilities.Image || part.Audio != nil && !caps.PromptCapabilities.Audio || part.Resource != nil && !caps.PromptCapabilities.EmbeddedContext {
+		if part.Image != nil && !caps.Image || part.Audio != nil && !caps.Audio || part.Resource != nil && !caps.EmbeddedContext {
 			return sandbox.Unsupported("negotiate prompt content")
 		}
 	}

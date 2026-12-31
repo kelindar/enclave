@@ -3,9 +3,11 @@ package sprites
 import (
 	"io"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/kelindar/enclave/internal/conformance"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,4 +30,82 @@ func TestServiceNative(t *testing.T) {
 	}
 	_, err = stream.Next()
 	assert.ErrorIs(t, err, io.EOF)
+}
+
+func TestServices(t *testing.T) {
+	ref, ctx := testRef(), t.Context()
+	c := verifiedRoutes(t,
+		conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/services/web", JSON: `{"cmd":"serve","http_port":80,"needs":["db"]}`, Response: `{"name":"web"}`},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services", Response: `[{"name":"web"}]`},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services/web", Response: `{"name":"web"}`},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/web/restart", Response: `{"type":"started"}`},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/signal", JSON: `{"name":"web","signal":"TERM"}`},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/services/web/stop?timeout=1s"},
+		conformance.Exchange{Request: "DELETE /v1/sprites/sprite-1/services/web"})
+	created, err := c.CreateService(ctx, ref, "web", ServiceSpec{Cmd: "serve", HTTPPort: new(80), Needs: []string{"db"}})
+	require.NoError(t, err)
+	assert.Equal(t, "web", created.Name)
+	all, err := c.ListServices(ctx, ref)
+	require.NoError(t, err)
+	assert.Equal(t, []Service{{Name: "web"}}, all)
+	service, err := c.GetService(ctx, ref, "web")
+	require.NoError(t, err)
+	assert.Equal(t, "web", service.Name)
+	restarted, err := c.RestartService(ctx, ref, "web", ServiceActionOptions{})
+	require.NoError(t, err)
+	assert.NoError(t, restarted.Close())
+	assert.NoError(t, c.SignalService(ctx, ref, "web", "TERM"))
+	stopped, err := c.StopService(ctx, ref, "web", ServiceActionOptions{Timeout: time.Second})
+	require.NoError(t, err)
+	assert.NoError(t, stopped.Close())
+	assert.NoError(t, c.DeleteService(ctx, ref, "web"))
+}
+
+func TestServiceLogs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		log              string
+		reader           io.Reader
+		handlerErr, want error
+		count            int
+	}{
+		"blank lines":     {log: " \n" + `{"data":"ready"}`, count: 1},
+		"bad json":        {log: "{", want: sandbox.ErrUnknown},
+		"read failure":    {reader: iotest.ErrReader(io.ErrUnexpectedEOF), want: sandbox.ErrUnknown},
+		"handler failure": {log: `{"data":"ready"}`, handlerErr: io.ErrClosedPipe, want: io.ErrClosedPipe, count: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := verifiedRoutes(t, conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services/web/logs", Response: tc.log, ResponseBody: tc.reader})
+			stream, err := c.GetServiceLogs(t.Context(), testRef(), "web")
+			require.NoError(t, err)
+			count := 0
+			err = stream.ProcessAll(func(event *ServiceLogEvent) error {
+				count++
+				assert.Equal(t, "ready", event.Data)
+				return tc.handlerErr
+			})
+			assert.ErrorIs(t, err, tc.want)
+			assert.Equal(t, tc.count, count)
+		})
+	}
+	for _, stream := range []*ServiceLogStream{nil, {}} {
+		_, err := stream.Next()
+		assert.ErrorIs(t, err, io.EOF)
+		assert.NoError(t, stream.Close())
+		assert.ErrorIs(t, stream.ProcessAll(nil), sandbox.ErrInvalid)
+	}
+}
+
+func TestServiceGuards(t *testing.T) {
+	for name, spec := range map[string]ServiceSpec{
+		"no command": {}, "bad argv": {Cmd: "sh", Args: []string{"\x00"}}, "dependency": {Cmd: "sh", Needs: []string{".."}},
+		"zero port": {Cmd: "sh", HTTPPort: new(0)}, "high port": {Cmd: "sh", HTTPPort: new(65536)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := spriteRoutes(t).CreateService(t.Context(), testRef(), "web", spec)
+			assert.ErrorIs(t, err, sandbox.ErrInvalid)
+		})
+	}
+	assert.NoError(t, validateServiceSpec(ServiceSpec{Cmd: "sh"}))
+	_, err := spriteRoutes(t).ServiceLogs(t.Context(), testRef(), "..")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }

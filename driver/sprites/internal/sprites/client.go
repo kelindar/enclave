@@ -175,7 +175,7 @@ func (c *Client) Exec(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.C
 func (c *Client) ExecHTTPStream(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command, stdout, stderr io.Writer) (sandbox.Result, error) {
 	stdout, stderr = cmp.Or(stdout, io.Discard), cmp.Or(stderr, io.Discard)
 
-	target := c.verifyRoute(ctx, ref, execRoute(ref, cmd, false), "exec Sprite")
+	target := c.verifyRoute(ctx, ref, execRoute(ref, cmd, false, false), "exec Sprite")
 	resp, err := c.request(ctx, http.MethodPost, target, "application/octet-stream", nil)
 	if err != nil {
 		return sandbox.Result{}, err
@@ -183,16 +183,17 @@ func (c *Client) ExecHTTPStream(ctx context.Context, ref sandbox.SandboxRef, cmd
 	defer resp.Body.Close()
 
 	result, err := decodeExec(resp.Body, stdout, stderr, resp.Header.Get("X-Exit-Code"))
-	if apiErr, ok := err.(*sandbox.Error); ok && apiErr.RequestID == "" {
+	var apiErr *sandbox.Error
+	if errors.As(err, &apiErr) {
 		apiErr.RequestID = responseRequestID(resp)
 	}
 	return result, err
 }
 
-func execRoute(ref sandbox.SandboxRef, cmd sandbox.Command, tty bool) route {
+func execRoute(ref sandbox.SandboxRef, cmd sandbox.Command, tty, stdin bool) route {
 	target := (route{Path: "/exec", Err: validateRef(ref)}).Check(sandbox.ValidateCommand(cmd))
 	if target.Err == nil {
-		target = target.WithQuery(execQuery(cmd, tty))
+		target = target.WithQuery(execQuery(cmd, tty, stdin))
 	}
 	return target
 }
@@ -513,8 +514,8 @@ func validPath(path string) bool {
 	return strings.TrimSpace(path) != "" && !strings.ContainsRune(path, 0)
 }
 
-func execQuery(cmd sandbox.Command, tty bool) url.Values {
-	query := url.Values{"cmd": cmd.Argv, "path": {cmd.Argv[0]}, "stdin": {strconv.FormatBool(tty)}}
+func execQuery(cmd sandbox.Command, tty, stdin bool) url.Values {
+	query := url.Values{"cmd": cmd.Argv, "path": {cmd.Argv[0]}, "stdin": {strconv.FormatBool(stdin)}}
 	httpwire.SetQueryFlag(query, "tty", tty)
 	httpwire.SetQueryValue(query, "dir", cmd.Dir)
 	for _, key := range slices.Sorted(maps.Keys(cmd.Env)) {

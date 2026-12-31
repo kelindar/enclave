@@ -63,10 +63,7 @@ func (c *Client) Capabilities(ctx context.Context) (Capabilities, error) {
 	return caps, err
 }
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
-	return c.create(ctx, opts, nil)
-}
-func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-	return c.create(ctx, opts, headers)
+	return c.CreateWithHeaders(ctx, opts, nil)
 }
 func (c *Client) UpdateHeaders(ctx context.Context, ref sandbox.SandboxRef, headers map[string]map[string]string) error {
 	target := c.requireRoute(ctx, sandboxRoute(ref).Append("/headers"), "outbound_headers")
@@ -74,7 +71,9 @@ func (c *Client) UpdateHeaders(ctx context.Context, ref sandbox.SandboxRef, head
 		Headers map[string]map[string]string `json:"headers"`
 	}{headers}, nil)
 }
-func (c *Client) create(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
+
+// CreateWithHeaders creates the sandbox with an optional outbound header policy.
+func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
 	ref := sandbox.SandboxRef{Provider: provider, ID: opts.RequestID}
 	target := (route{}).RejectIf(!httpwire.ValidSegment(ref.ID), "create Cloudflare sandbox", "")
 	operation := ""

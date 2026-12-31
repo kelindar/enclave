@@ -1,0 +1,123 @@
+{
+  "empty": {"valid": true, "prompt": {"history": []}},
+  "empty lists": {
+    "valid": true,
+    "prompt": {"history": [{"role": "user", "multi_content": [], "user_input_multi_content": []}]}
+  },
+  "settings": {
+    "valid": true,
+    "prompt": {
+      "history": [],
+      "settings": {"instructions": "hello", "max_steps": 2, "temperature": 0.2, "local_tools": ["shell"]}
+    }
+  },
+  "tools": {
+    "valid": true,
+    "prompt": {
+      "history": [
+        {
+          "role": "assistant",
+          "tool_calls": [{"id": "a", "function": {"name": "read", "arguments": "{}"}, "extra": {"signature": "abc"}}]
+        },
+        {"role": "tool", "tool_call_id": "a", "content": "ok", "tool_name": "read"}
+      ]
+    }
+  },
+  "media": {
+    "valid": true,
+    "prompt": {
+      "history": [
+        {
+          "role": "user",
+          "multi_content": [
+            {"type": "image_url", "image_url": {"uri": "file://x"}},
+            {"type": "video_url", "video_url": {"url": "video"}},
+            {"type": "audio_url", "audio_url": {"url": "audio"}},
+            {"type": "file_url", "file_url": {"url": "file"}}
+          ],
+          "user_input_multi_content": [
+            {"type": "image_url", "image": {"base64data": "YQ==", "detail": "high"}},
+            {"type": "file_url", "file": {"url": "x", "name": "doc"}},
+            {"type": "tool_search_result", "tool_search_result": {}},
+            {"type": "video_url", "video": {"url": "video"}},
+            {"type": "audio_url", "audio": {"url": "audio"}}
+          ]
+        },
+        {
+          "role": "assistant",
+          "assistant_output_multi_content": [
+            {"type": "reasoning", "reasoning": {"text": "ok", "signature": "abc"}},
+            {"type": "audio_url", "audio": {"url": "x"}},
+            {"type": "video_url", "video": {"url": "y"}},
+            {"type": "image_url", "image": {"url": "x"}}
+          ],
+          "extra": {"model": "test"}
+        }
+      ]
+    }
+  },
+  "missing": {"valid": false, "prompt": {}},
+  "null": {"valid": false, "prompt": {"history": [null]}},
+  "settings invalid": {"valid": false, "prompt": {"history": [], "settings": {"local_tools": ["unknown"]}}},
+  "unresolved": {
+    "valid": false,
+    "prompt": {"history": [{"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "read"}}]}]}
+  },
+  "unlinked": {"valid": false, "prompt": {"history": [{"role": "tool", "tool_call_id": "a"}]}},
+  "wrong role": {
+    "valid": false,
+    "prompt": {"history": [{"role": "assistant", "user_input_multi_content": [{"type": "text"}]}]}
+  },
+  "conflicting sources": {
+    "valid": false,
+    "prompt": {
+      "history": [
+        {
+          "role": "user",
+          "user_input_multi_content": [{"type": "file_url", "file": {"url": "x", "base64data": "AA=="}}]
+        }
+      ]
+    }
+  },
+  "missing media": {
+    "valid": false,
+    "prompt": {"history": [{"role": "user", "multi_content": [{"type": "image_url"}]}]}
+  },
+  "misplaced legacy": {
+    "valid": false,
+    "prompt": {
+      "history": [{"role": "user", "user_input_multi_content": [{"type": "text", "image_url": {"url": "x"}}]}]
+    }
+  },
+  "misplaced output": {
+    "valid": false,
+    "prompt": {
+      "history": [{"role": "assistant", "assistant_output_multi_content": [{"type": "text", "file": {"url": "x"}}]}]
+    }
+  },
+  "misplaced reasoning": {
+    "valid": false,
+    "prompt": {"history": [{"role": "user", "user_input_multi_content": [{"type": "text", "reasoning": {}}]}]}
+  },
+  "missing reasoning": {
+    "valid": false,
+    "prompt": {"history": [{"role": "assistant", "assistant_output_multi_content": [{"type": "reasoning"}]}]}
+  },
+  "output in user message": {
+    "valid": false,
+    "prompt": {"history": [{"role": "user", "assistant_output_multi_content": [{"type": "text"}]}]}
+  },
+  "legacy in tool message": {
+    "valid": false,
+    "prompt": {
+      "history": [
+        {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "read"}}]},
+        {"role": "tool", "tool_call_id": "a", "multi_content": [{"type": "text", "text": "hi"}]}
+      ]
+    }
+  },
+  "empty output": {
+    "valid": true,
+    "prompt": {"history": [{"role": "assistant", "assistant_output_multi_content": []}]}
+  }
+}

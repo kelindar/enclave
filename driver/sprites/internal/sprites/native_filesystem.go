@@ -1,6 +1,7 @@
 package sprites
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -215,15 +216,8 @@ func (c *Client) jsonCallVerified(ctx context.Context, method string, target rou
 }
 
 func drainSpritesResponse(resp *http.Response, op string) error {
-	if resp == nil || resp.Body == nil {
-		return nil
-	}
-	_, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	closeErr := resp.Body.Close()
-	if drainErr == nil {
-		drainErr = closeErr
-	}
-	if drainErr != nil {
+	_, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if drainErr := cmp.Or(err, resp.Body.Close()); drainErr != nil {
 		return &sandbox.Error{Op: op, Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: responseRequestID(resp), Cause: drainErr}
 	}
 	return nil

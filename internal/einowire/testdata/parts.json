@@ -1,0 +1,7 @@
+{
+  "mixed generations": {"role":"user","content":"","multi_content":[{"type":"text","text":"old"}],"user_input_multi_content":[{"type":"text","text":"new"}]},
+  "legacy image": {"role":"user","content":"","multi_content":[{"type":"image_url","image_url":{"uri":"file://legacy"}}]},
+  "signed reasoning": {"role":"assistant","content":"","assistant_output_multi_content":[{"type":"reasoning","reasoning":{"text":"ok","signature":"signed"}}]},
+  "inline audio": {"role":"user","content":"","user_input_multi_content":[{"type":"audio_url","audio":{"base64data":"AA==","mime_type":"audio/wav"}}]},
+  "system text": {"role":"system","content":"","multi_content":[{"type":"text","text":"legacy"}]}
+}

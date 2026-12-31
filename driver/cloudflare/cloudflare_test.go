@@ -22,7 +22,12 @@ func TestCreate(t *testing.T) {
 		assert.Regexp(t, "^/v1/sandboxes/enclave-[a-f0-9]+$", r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	ref, err := driver.Create(t.Context(), cloudflare.New("https://fixture.example", "fixture"), "")
+	ref, err := driver.Create(t.Context(), cloudflare.New("https://fixture.example", "fixture", cloudflare.WithHTTPClient(&http.Client{})), "")
 	require.NoError(t, err)
 	require.NotEmpty(t, ref.ID)
+}
+
+func TestNilOption(t *testing.T) {
+	_, err := driver.Bind(cloudflare.New("https://fixture.example", "fixture", nil))
+	require.ErrorIs(t, err, driver.ErrInvalid)
 }

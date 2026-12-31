@@ -33,14 +33,11 @@ func Create(box *enclave.Sandbox, opts ...Option) (*Session, error) {
 
 // Open resumes a saved conversation. Supply its history on the first Eino Turn.
 func Open(box *enclave.Sandbox, ref Ref, opts ...Option) (*Session, error) {
-	if box == nil || ref.SessionID == "" || ref.Sandbox != box.Ref() {
-		return nil, driver.Invalid("bind agent session")
-	}
 	return connect(box, &ref, opts)
 }
 
 func connect(box *enclave.Sandbox, ref *Ref, opts []Option) (*Session, error) {
-	if box == nil || box.Ref().ID == "" {
+	if box == nil || box.Ref().ID == "" || ref != nil && (ref.SessionID == "" || ref.Sandbox != box.Ref()) {
 		return nil, driver.Invalid("bind agent session")
 	}
 	c := options{cmd: driver.Command{Argv: []string{"enclave-eino"}, Dir: "/tmp"}}
@@ -50,34 +47,17 @@ func connect(box *enclave.Sandbox, ref *Ref, opts []Option) (*Session, error) {
 		}
 		apply(&c)
 	}
-	// A name alone selects a model on the worker's existing endpoint.
-	m := &c.req.Model
-	if !c.generic && m.Name != "" && m.BaseURL == "" && m.Auth == (runner.EndpointCredential{}) {
-		c.cmd.Env = map[string]string{"ENCLAVE_MODEL_NAME": m.Name}
-		m.Name = ""
-	}
-	if !c.generic && runner.ValidateEino(*m) != nil {
-		return nil, driver.Invalid("configure model name and endpoint")
-	}
-	if err := driver.ValidateCommand(c.cmd); err != nil {
+	if err := c.configureLaunch(); err != nil {
 		return nil, err
 	}
-	launch, err := runner.WorkerLaunch(c.cmd, c.req, c.generic)
-	if err != nil {
-		return nil, err
-	}
-	c.client.Cwd, c.client.Launch = c.cmd.Dir, launch
 	client, err := runner.New(driver.ProviderOf(box), c.client)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{defaults: c.req}
 	if ref == nil {
-		s.session = client.NewSession(box.Ref())
-	} else if s.session, err = client.OpenSession(*ref); err != nil {
-		return nil, err
+		ref = &Ref{Sandbox: box.Ref()}
 	}
-	return s, nil
+	return &Session{defaults: c.req, session: client.NewSession(*ref)}, nil
 }
 
 // Ref includes the session ID once SessionReady has been emitted.

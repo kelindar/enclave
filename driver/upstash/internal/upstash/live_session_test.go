@@ -7,12 +7,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
@@ -173,4 +175,162 @@ func TestLiveLostRestore(t *testing.T) {
 	require.Equal(t, sandbox.SandboxRef{Provider: Provider, ID: actual.ID, Name: name}, ref)
 	require.NoError(t, recovered.Delete(ctx, ref))
 	require.Eventually(t, func() bool { _, err := recovered.Status(ctx, ref); return errors.Is(err, sandbox.ErrNotFound) }, time.Minute, time.Second)
+}
+
+const (
+	started     = "started"
+	execute     = "exec"
+	interactive = "terminal"
+)
+
+var sessionCmd = sandbox.Command{Argv: []string{"cat"}, Dir: "dir", Env: map[string]string{"B": "2", "A": "1"}}
+
+func sessionFixture(t *testing.T, tty bool, serve func(*websocket.Conn)) *Client {
+	t.Helper()
+	c := boxRoutes(t)
+	c.baseURL = conformance.Socket(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.Equal(t, "/v2/box/box_1/exec-session", r.URL.Path)
+		assert.Equal(t, c.apiKey, r.Header.Get("X-Box-Api-Key"))
+		var start sessionStart
+		assert.NoError(t, conn.ReadJSON(&start))
+		assert.Equal(t, sessionStart{Type: "start", Argv: sessionCmd.Argv, CWD: "/workspace/home/dir", Env: []string{"A=1", "B=2"}, TTY: tty}, start)
+		serve(conn)
+	})
+	return c
+}
+
+func TestSessionStreams(t *testing.T) {
+	for _, mode := range []string{execute, "process", interactive} {
+		t.Run(mode, func(t *testing.T) {
+			c := sessionFixture(t, mode == interactive, func(conn *websocket.Conn) {
+				assert.NoError(t, conn.WriteJSON(sessionFrame{Type: started, PID: 9}))
+				if mode != execute {
+					var input sessionFrame
+					assert.NoError(t, conn.ReadJSON(&input))
+					assert.Equal(t, sessionFrame{Type: "stdin", Data: []byte("input")}, input)
+				}
+				if mode != interactive {
+					var eof sessionFrame
+					assert.NoError(t, conn.ReadJSON(&eof))
+					assert.Equal(t, "stdin_close", eof.Type)
+				}
+				assert.NoError(t, conn.WriteJSON(sessionFrame{Type: "stdout", Data: []byte("a")}))
+				assert.NoError(t, conn.WriteJSON(sessionFrame{Type: "stderr", Data: []byte("b")}))
+				assert.NoError(t, conn.WriteJSON(sessionFrame{Type: "exit", Code: new(7)}))
+			})
+			switch mode {
+			case execute:
+				result, err := c.Exec(t.Context(), ref(), sessionCmd)
+				require.NoError(t, err)
+				assert.Equal(t, sandbox.Result{ExitCode: new(7), Stdout: []byte("a"), Stderr: []byte("b")}, result)
+			case "process":
+				checkProcess(t, c)
+			case interactive:
+				term, err := c.OpenTerminal(t.Context(), ref(), sessionCmd)
+				require.NoError(t, err)
+				_, err = io.WriteString(term, "input")
+				require.NoError(t, err)
+				data, err := io.ReadAll(term)
+				require.NoError(t, err)
+				assert.Equal(t, "ab", string(data))
+				code, known := term.ExitCode()
+				assert.True(t, known)
+				assert.Equal(t, 7, code)
+				assert.NoError(t, term.Close())
+			}
+		})
+	}
+}
+
+func checkProcess(t *testing.T, c *Client) {
+	t.Helper()
+	p, err := c.OpenProcess(t.Context(), ref(), sessionCmd)
+	require.NoError(t, err)
+	_, err = io.WriteString(p.Stdin(), "input")
+	require.NoError(t, err)
+	require.NoError(t, p.Stdin().Close())
+	var b [1]byte
+	_, err = io.ReadFull(p.Stdout(), b[:])
+	require.NoError(t, err)
+	assert.Equal(t, byte('a'), b[0])
+	_, err = io.ReadFull(p.Stderr(), b[:])
+	require.NoError(t, err)
+	assert.Equal(t, byte('b'), b[0])
+	res, err := p.Wait()
+	require.NoError(t, err)
+	assert.Equal(t, new(7), res.ExitCode)
+	assert.NoError(t, p.Close())
+}
+
+func TestSessionErrors(t *testing.T) {
+	for name, frames := range map[string][]sessionFrame{
+		"no start":     nil,
+		"wrong start":  {{Type: "unexpected", PID: 1}},
+		"missing pid":  {{Type: started}},
+		"no exit":      {{Type: started, PID: 1}},
+		"missing code": {{Type: started, PID: 1}, {Type: "exit"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := sessionFixture(t, true, func(conn *websocket.Conn) {
+				for _, frame := range frames {
+					assert.NoError(t, conn.WriteJSON(frame))
+				}
+			})
+			term, err := c.OpenTerminal(t.Context(), ref(), sessionCmd)
+			if len(frames) > 0 && frames[0].PID == 1 && frames[0].Type == started {
+				require.NoError(t, err)
+				_, err = io.ReadAll(term)
+				assert.NoError(t, term.Close())
+			}
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+		})
+	}
+	c := boxRoutes(t)
+	_, err := c.OpenProcess(t.Context(), ref(), sandbox.Command{})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = c.Exec(ctx, ref(), sessionCmd)
+	assert.ErrorIs(t, err, context.Canceled)
+	for status, want := range map[int]error{429: sandbox.ErrRateLimit, 403: sandbox.ErrAuth} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+			t.Cleanup(server.Close)
+			c.baseURL = server.URL
+			_, err := c.Exec(t.Context(), ref(), sessionCmd)
+			assert.ErrorIs(t, err, want)
+		})
+	}
+}
+
+func TestSocketWrites(t *testing.T) {
+	for name, n := range map[string]int{"start": 0, "close input": 1, "send input": 1} {
+		t.Run(name, func(t *testing.T) {
+			serve := func(conn *websocket.Conn, _ *http.Request) {
+				if n > 0 {
+					_, _, err := conn.ReadMessage()
+					assert.NoError(t, err)
+					assert.NoError(t, conn.WriteJSON(sessionFrame{Type: started, PID: 1}))
+				}
+				_, _, err := conn.ReadMessage()
+				assert.Error(t, err)
+			}
+			c := boxRoutes(t)
+			c.baseURL = conformance.Socket(t, serve)
+			c.wsDialer = conformance.FailSocketWrite(n)
+			cmd := sandbox.Command{Argv: []string{"cat"}}
+			if name == "send input" {
+				p, err := c.OpenProcess(t.Context(), ref(), cmd)
+				require.NoError(t, err)
+				_, err = io.WriteString(p.Stdin(), "x")
+				assert.ErrorIs(t, err, io.ErrClosedPipe)
+				assert.ErrorIs(t, err, sandbox.ErrUnknown)
+				assert.NoError(t, p.Close())
+				return
+			}
+			_, err := c.Exec(t.Context(), ref(), cmd)
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+		})
+	}
 }

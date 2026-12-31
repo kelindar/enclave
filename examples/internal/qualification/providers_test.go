@@ -3,12 +3,16 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
 )
+
+const bridgeName = "cloudflare"
 
 func TestMunitoProvision(t *testing.T) {
 	t.Setenv("MUNITO_API_KEY", "key")
@@ -31,4 +35,66 @@ func TestMunitoProvision(t *testing.T) {
 	ref, err := create(t.Context(), opts, nil)
 	require.NoError(t, err)
 	require.Equal(t, "sbx_1", ref.ID)
+}
+
+func TestRecoveryCLI(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("ENCLAVE_CLOUDFLARE_URL", "https://bridge.example")
+	t.Setenv("ENCLAVE_CLOUDFLARE_TOKEN", "fixture")
+	o := options{providerName: bridgeName, file: filepath.Join(t.TempDir(), "session"), cwd: fixtureDir, remove: true}
+	fail := false
+	conformance.Serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case fail:
+			w.WriteHeader(http.StatusBadRequest)
+		case strings.HasSuffix(r.URL.Path, "capabilities"):
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]int{"version": 1}))
+		case r.Method == "DELETE":
+			w.WriteHeader(204)
+		default:
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]string{"state": "running"}))
+		}
+	})
+	require.NoError(t, saveState(o.file, savedState{Pending: &pendingCreation{fixtureSprites, "run"}}))
+	require.ErrorContains(t, o.run(nil), "check pending")
+	require.NoError(t, saveState(o.file, savedState{Pending: &pendingCreation{bridgeName, "run"}}))
+	require.ErrorContains(t, o.run(nil), "recovered sandbox")
+	t.Setenv("ENCLAVE_AGENT_ARGV", `["worker"]`)
+	o.remove = false
+	require.ErrorContains(t, o.run(nil), "no agent session")
+	o.remove = true
+	fail = true
+	require.Error(t, o.run(nil))
+	require.FileExists(t, o.file)
+	fail = false
+	require.NoError(t, o.run(nil))
+	require.NoFileExists(t, o.file)
+}
+
+func TestBatchCLI(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("ENCLAVE_AGENT_ARGV", `["worker"]`)
+	t.Setenv("ENCLAVE_CLOUDFLARE_URL", "https://bridge.example")
+	t.Setenv("ENCLAVE_CLOUDFLARE_TOKEN", "fixture")
+	conformance.Serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
+	o := options{providerName: bridgeName, cwd: fixtureDir, prompts: []string{"one", "two", "three"}}
+	require.Error(t, o.run(nil))
+	t.Setenv("ENCLAVE_AGENT_NEXT_OUTBOUND_TOKEN", "token")
+	require.ErrorContains(t, o.run(nil), "mutable")
+}
+
+func TestUpstashProvision(t *testing.T) {
+	t.Setenv("UPSTASH_BOX_API_KEY", "key")
+	t.Setenv("UPSTASH_BOX_BASE_URL", "https://fixture.example")
+	conformance.Serve(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method)
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	_, create, err := providerClient("upstash", nil)
+	require.NoError(t, err)
+	for _, id := range []string{"", "snapshot"} {
+		t.Setenv("ENCLAVE_UPSTASH_SNAPSHOT_ID", id)
+		_, err = create(t.Context(), sandbox.CreateOptions{RequestID: "example"}, nil)
+		require.Error(t, err)
+	}
 }

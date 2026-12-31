@@ -1,0 +1,18 @@
+[
+  {
+    "role": "user",
+    "content": "before",
+    "user_input_multi_content": [
+      {"type": "image_url", "image": {"url": "old", "detail": "high"}, "extra": {"index": 1}}
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {"id": "id", "type": "function", "function": {"name": "lookup", "arguments": "{}", "signature": "abc"}, "index": 0}
+    ],
+    "extension": {"id": 9007199254740993}
+  },
+  {"role": "tool", "content": "answer", "tool_call_id": "id"}
+]

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -171,11 +172,8 @@ func (c *Client) CreateSnapshot(ctx context.Context, ref sandbox.SandboxRef, nam
 		if err != nil {
 			return snapshot, err
 		}
-		for _, candidate := range list {
-			if candidate.ID == snapshot.ID {
-				snapshot = candidate
-				break
-			}
+		if i := slices.IndexFunc(list, func(item Snapshot) bool { return item.ID == snapshot.ID }); i >= 0 {
+			snapshot = list[i]
 		}
 	}
 	if snapshot.Status == "error" {
@@ -210,10 +208,10 @@ func (c *Client) createBox(ctx context.Context, target route, body any, unknownO
 		return sandbox.SandboxRef{}, err
 	}
 	ref := data.ref()
-	if data.ID == "" {
+	switch {
+	case data.ID == "":
 		return ref, &sandbox.Error{Op: unknownOp, Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown}
-	}
-	if data.Status == "error" {
+	case data.Status == "error":
 		return ref, &sandbox.Error{Op: stateOp, Kind: sandbox.ErrState, Outcome: sandbox.Confirmed}
 	}
 	return ref, nil
@@ -247,10 +245,14 @@ func resolvePath(path string) (string, error) {
 	if path == "" || strings.ContainsRune(path, 0) {
 		return "", httpwire.Invalid("validate upstash file path")
 	}
-	if strings.HasPrefix(path, "/") {
-		return path, nil
+	return workspacePath(path), nil
+}
+
+func workspacePath(path string) string {
+	if path == "" || strings.HasPrefix(path, "/") {
+		return path
 	}
-	return workspaceRoot + "/" + path, nil
+	return workspaceRoot + "/" + path
 }
 func pathID(value string) string { return url.PathEscape(value) }
 func sleepContext(ctx context.Context, delay time.Duration) error {

@@ -26,13 +26,12 @@ type GPUOptions struct {
 
 // Validate checks the documented GPU request before any HTTP request is sent.
 func (o GPUOptions) Validate() error {
-	if strings.TrimSpace(o.Type) == "" {
+	switch {
+	case strings.TrimSpace(o.Type) == "":
 		return invalid("validate Munito GPU request", "GPU type is required")
-	}
-	if o.Type != GPUTypeL4 {
+	case o.Type != GPUTypeL4:
 		return unsupported("create Munito GPU sandbox", "GPU type "+o.Type+" is not supported")
-	}
-	if o.Count < 1 || o.Count > 8 {
+	case o.Count < 1 || o.Count > 8:
 		return invalid("validate Munito GPU request", "GPU count must be between 1 and 8")
 	}
 	return nil
@@ -174,7 +173,7 @@ func (o SandboxListOptions) query() (url.Values, error) {
 
 func decodeSandboxPage(raw json.RawMessage) (SandboxPage, error) {
 	var page SandboxPage
-	if err := json.Unmarshal(raw, &page); err == nil && (page.Data != nil || len(raw) != 0 && raw[0] == '{') {
+	if err := json.Unmarshal(raw, &page); err == nil {
 		return page, nil
 	}
 	var records []SandboxInfo

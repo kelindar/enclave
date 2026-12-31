@@ -48,7 +48,10 @@ type liveSession struct {
 }
 
 func (s *liveSession) validate(req Request, mcp []acp.McpServer, requireWorker bool) error {
-	if err := validateCapabilities(req.Input, mcp, s.caps); err != nil {
+	if err := validateTransports(mcp, s.caps.McpCapabilities); err != nil {
+		return err
+	}
+	if err := validateContent(req.Input, s.caps.PromptCapabilities); err != nil {
 		return err
 	}
 	switch {
@@ -181,25 +184,64 @@ func (c *Client) openSession(ctx context.Context, req Request, credentials resol
 			session.close(false)
 		}
 	}()
-	initialized, err := session.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: 1})
-	if err != nil {
-		return nil, protocolError("initialize ACP", sandbox.NotDispatched, err)
-	}
-	if initialized.ProtocolVersion != 1 {
-		return nil, sandbox.Unsupported("negotiate ACP version")
-	}
-	session.caps = initialized.AgentCapabilities
-	_ = initialized.Meta.Get(einowire.Key, &session.eino)
-	if err := initialized.Meta.Get(einowire.WorkerKey, &session.worker); err != nil {
-		session.worker = einowire.Capabilities{}
+	if err := session.initialize(ctx); err != nil {
+		return nil, err
 	}
 	if err := session.validate(req, credentials.mcp, c.config.Launch.Eino); err != nil {
 		return nil, err
 	}
-	if err := c.establishSession(ctx, session, req, credentials, ref, active); err != nil {
+	if err := session.establish(ctx, req, credentials, ref, active); err != nil {
 		return nil, err
 	}
 	return session, nil
+}
+
+func (s *liveSession) initialize(ctx context.Context) error {
+	initialized, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: 1})
+	if err != nil {
+		return protocolError("initialize ACP", sandbox.NotDispatched, err)
+	}
+	if initialized.ProtocolVersion != 1 {
+		return sandbox.Unsupported("negotiate ACP version")
+	}
+	s.caps = initialized.AgentCapabilities
+	if err := initialized.Meta.Get(einowire.Key, &s.eino); err != nil {
+		s.eino = false
+	}
+	if err := initialized.Meta.Get(einowire.WorkerKey, &s.worker); err != nil {
+		s.worker = einowire.Capabilities{}
+	}
+	return nil
+}
+
+func (s *liveSession) establish(ctx context.Context, req Request, credentials resolvedCredentials, ref *SessionRef, active *activeRun) error {
+	c := s.owner
+	if err := credentials.checkValidity(c.config.MinimumTokenValidity); err != nil {
+		return err
+	}
+	meta := einowire.TurnMeta(req.TurnID)
+	if req.Session != nil {
+		request := acp.ResumeSessionRequest{Meta: meta, Cwd: c.config.Cwd, SessionId: acp.SessionId(ref.SessionID), McpServers: credentials.mcp}
+		switch {
+		case s.caps.SessionCapabilities.Resume != nil:
+			_, err := s.conn.ResumeSession(ctx, request)
+			return protocolError("resume agent session", sandbox.NotDispatched, err)
+		case s.caps.LoadSession:
+			_, err := s.conn.LoadSession(ctx, acp.LoadSessionRequest(request))
+			return protocolError("load agent session", sandbox.NotDispatched, err)
+		default:
+			return sandbox.Unsupported("continue agent session")
+		}
+	}
+	created, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Meta: meta, Cwd: c.config.Cwd, McpServers: credentials.mcp})
+	if err != nil {
+		return protocolError("create agent session", sandbox.NotDispatched, err)
+	}
+	if created.SessionId == "" || redactString(string(created.SessionId), credentials.secrets) != string(created.SessionId) {
+		return failure("create agent session", sandbox.ErrUnknown, sandbox.NotDispatched, nil)
+	}
+	ref.SessionID = string(created.SessionId)
+	return c.reserve(active, *ref)
 }
 
 // Local terminal and filesystem callbacks are deliberately not advertised: the

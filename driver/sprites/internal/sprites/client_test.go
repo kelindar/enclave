@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -245,4 +247,154 @@ func TestLiveProcessAttachment(t *testing.T) {
 	result, err := attached.Wait()
 	require.NoError(t, err)
 	require.Equal(t, new(0), result.ExitCode)
+}
+
+// Each name-routed operation must first verify the immutable Sprite identity.
+func verifiedRoutes(t *testing.T, requests ...conformance.Exchange) *Client {
+	t.Helper()
+	exchanges := make([]conformance.Exchange, 0, 2*len(requests))
+	for _, exchange := range requests {
+		exchanges = append(exchanges, lookupReply(testRef().ID), exchange)
+	}
+	return spriteRoutes(t, exchanges...)
+}
+
+func TestNames(t *testing.T) {
+	_, err := New(Config{Endpoint: "http://untrusted.invalid"})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	dialer := &websocket.Dialer{HandshakeTimeout: time.Second}
+	c, err := New(Config{WebSocketDialer: dialer})
+	require.NoError(t, err)
+	assert.NotSame(t, dialer, c.wsDialer)
+	name, err := NewName("")
+	require.NoError(t, err)
+	assert.Regexp(t, "^enclave-[a-f0-9]{16}$", name)
+	_, err = NewName("/bad")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+
+	for name, tc := range map[string]struct {
+		body string
+		kind error
+	}{
+		"missing id":   {`{"name":"sprite-1"}`, sandbox.ErrUnknown},
+		"missing name": {`{"id":"s1"}`, sandbox.ErrUnknown},
+		"wrong name":   {`{"id":"s1","name":"changed"}`, sandbox.ErrConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := spriteRoutes(t, createReply(tc.body), conformance.Exchange{Request: lookupReply("").Request, Response: tc.body})
+			_, err := c.Create(t.Context(), sandbox.CreateOptions{RequestID: testRef().Name})
+			assert.ErrorIs(t, err, tc.kind)
+			ref, err := c.ResolveName(t.Context(), testRef().Name)
+			assert.ErrorIs(t, err, sandbox.ErrStale)
+			assert.Equal(t, testRef().Name, ref.Name)
+		})
+	}
+	c = spriteRoutes(t, conformance.Exchange{Request: lookupReply("").Request, Status: 404})
+	_, err = c.ResolveName(t.Context(), "..")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	_, err = c.ResolveName(t.Context(), testRef().Name)
+	assert.ErrorIs(t, err, sandbox.ErrNotFound)
+	_, _, err = c.GetURL(t.Context(), sandbox.SandboxRef{})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	_, err = c.Status(t.Context(), sandbox.SandboxRef{ID: "id", Provider: provider, Name: ".."})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+}
+
+func TestHTTPExit(t *testing.T) {
+	errReader := iotest.ErrReader(io.ErrClosedPipe)
+	for name, tc := range map[string]struct {
+		reader io.Reader
+		header string
+		code   *int
+		want   error
+	}{
+		"exit header": {strings.NewReader("abc"), "8", new(8), nil},
+		"exit tag":    {strings.NewReader("\x03"), "", new(0), nil},
+		"body read":   {errReader, "", nil, io.ErrClosedPipe},
+		"exit read":   {io.MultiReader(strings.NewReader("\x03"), errReader), "", nil, io.ErrClosedPipe},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := decodeExec(tc.reader, io.Discard, io.Discard, tc.header)
+			assert.Equal(t, tc.code, result.ExitCode)
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+	r, w := io.Pipe()
+	require.NoError(t, r.Close())
+	_, err := decodeExec(strings.NewReader("x"), w, nil, "")
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.NoError(t, w.Close())
+}
+
+func TestProgress(t *testing.T) {
+	ctx, ref := t.Context(), testRef()
+	c := verifiedRoutes(t,
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/checkpoints", Response: `[{"id":"v1"}]`},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/checkpoints/v1", Response: `{"id":"v1"}`},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/checkpoint", JSON: `{"comment":"before"}`, Response: `{"type":"complete"}`},
+		conformance.Exchange{Request: "POST /v1/sprites/sprite-1/exec/s1/kill?signal=TERM", Response: `{"type":"complete"}`})
+	checkpoints, err := c.ListCheckpoints(ctx, ref, CheckpointListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, []Checkpoint{{ID: "v1"}}, checkpoints)
+	checkpoint, err := c.GetCheckpoint(ctx, ref, "v1")
+	require.NoError(t, err)
+	assert.Equal(t, Checkpoint{ID: "v1"}, checkpoint)
+	_, err = c.CreateCheckpoint(ctx, ref, "before")
+	require.NoError(t, err)
+	_, err = c.KillSession(ctx, ref, "s1", "TERM")
+	require.NoError(t, err)
+	_, err = c.RestoreCheckpoint(ctx, ref, "..")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	for name, body := range map[string]string{
+		"invalid": "{", "incomplete": `{"type":"info"}`, "failure": `{"type":"error","error":"failed"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := &http.Response{Body: io.NopCloser(strings.NewReader(body))}
+			_, err := readProgress(resp)
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+		})
+	}
+}
+
+func TestSessions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		kind error
+	}{
+		"no list":        {"{", sandbox.ErrUnknown},
+		"provider error": {`{"error":"failure"}`, sandbox.ErrTemporary},
+		"active":         {`{"sessions":[{"id":"s1"}]}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := verifiedRoutes(t, conformance.Exchange{Request: "GET /v1/sprites/sprite-1/exec", Response: tc.body})
+			sessions, err := c.ListSessions(t.Context(), testRef())
+			assert.ErrorIs(t, err, tc.kind)
+			if tc.kind == nil {
+				assert.Equal(t, []Session{{ID: "s1"}}, sessions)
+			}
+		})
+	}
+}
+
+func TestLookupFailures(t *testing.T) {
+	for status, kind := range map[int]error{422: sandbox.ErrInvalid, 501: sandbox.ErrUnsupported} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			c := spriteRoutes(t, conformance.Exchange{Request: lookupReply("").Request, Status: status})
+			_, err := c.Status(t.Context(), testRef())
+			assert.ErrorIs(t, err, kind)
+		})
+	}
+}
+
+func TestPartialLists(t *testing.T) {
+	ctx, ref := t.Context(), testRef()
+	c := verifiedRoutes(t,
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/checkpoints", Response: `[{"id":"a"},42]`},
+		conformance.Exchange{Request: "GET /v1/sprites/sprite-1/services", Response: `[{"name":"a"},42]`})
+	checkpoints, err := c.ListCheckpoints(ctx, ref, CheckpointListOptions{})
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+	assert.Nil(t, checkpoints)
+	services, err := c.ListServices(ctx, ref)
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+	assert.Nil(t, services)
 }

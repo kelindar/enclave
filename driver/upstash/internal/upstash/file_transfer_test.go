@@ -5,8 +5,10 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"testing/iotest"
 
 	"github.com/kelindar/enclave/internal/conformance"
+	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,4 +40,35 @@ func TestRawFileTransfer(t *testing.T) {
 	type nonSeekable struct{ io.Reader }
 	require.NoError(t, client.WriteFile(t.Context(), ref(), "/tmp/probe.bin", nonSeekable{bytes.NewReader(payload)}))
 	assert.Equal(t, payload, conformance.ReadContents(t, t.Context(), client.ReadFile, ref(), "/tmp/probe.bin"))
+}
+
+func TestTransferGuards(t *testing.T) {
+	c := boxRoutes(t)
+	ctx := t.Context()
+	for _, path := range []string{"", "/", "x\n", "x\x00"} {
+		assert.ErrorIs(t, c.WriteFile(ctx, ref(), path, bytes.NewReader(nil)), sandbox.ErrInvalid)
+	}
+	assert.ErrorIs(t, c.WriteFile(ctx, ref(), "a", nil), sandbox.ErrInvalid)
+	assert.ErrorIs(t, c.WriteBase64File(ctx, ref(), "a", nil), sandbox.ErrInvalid)
+	assert.ErrorIs(t, c.WriteBase64File(ctx, ref(), "a", iotest.ErrReader(io.ErrClosedPipe)), io.ErrClosedPipe)
+	assert.ErrorIs(t, c.WriteBase64File(ctx, ref(), "a", bytes.NewReader(make([]byte, 1025))), sandbox.ErrInvalid)
+
+	for name, tc := range map[string]struct {
+		body string
+		want error
+	}{
+		"malformed":      {"{", sandbox.ErrUnknown},
+		"invalid base64": {`{"content":"!!!"}`, sandbox.ErrUnknown},
+		"too large":      {`{"content":"YWI="}`, sandbox.ErrInvalid},
+		"sink failed":    {`{"content":"YQ=="}`, io.ErrClosedPipe},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := boxRoutes(t, conformance.Exchange{Request: "GET /v2/box/box_1/files/read?encoding=base64&path=%2Fa", Response: tc.body})
+			client.maxFileBytes = 1
+			reader, writer := io.Pipe()
+			require.NoError(t, reader.Close())
+			assert.ErrorIs(t, client.ReadBase64File(t.Context(), ref(), "/a", writer), tc.want)
+			assert.NoError(t, writer.Close())
+		})
+	}
 }

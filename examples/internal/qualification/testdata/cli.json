@@ -1,0 +1,21 @@
+[
+  {"args":["-bad"],"want":"flag provided"},
+  {"args":[],"want":"supply prompt"},
+  {"args":["-chat","prompt"],"want":"without prompt"},
+  {"args":["-chat","-delete"],"want":"without prompt"},
+  {"args":["-chat","-cancel-after=1s"],"want":"without prompt"},
+  {"args":["-provider=unknown","prompt"],"want":"unknown sandbox"},
+  {"args":["-delete"],"want":"requires -session-file"},
+  {"args":["-delete","-session-file=missing"],"want":"no sandbox"},
+  {"args":["-delete","-session-file=."],"want":"directory"},
+  {"args":["-session-file=bad","prompt"],"want":"invalid character"},
+  {"args":["prompt"],"want":"batch prompts"},
+  {"args":["prompt"],"argv":"[]","want":"JSON array"},
+  {"args":["prompt"],"argv":"invalid","want":"JSON array"},
+  {"args":["-chat"],"want":"MODEL_URL"},
+  {"args":["-chat"],"model":"model","want":"MODEL_URL"},
+  {"args":["-chat","-delete-after","-session-file=missing"],"argv":"[\"worker\"]"},
+  {"args":["-chat","-session-file=missing"],"model":"model","url":"https://example.org"},
+  {"args":["-chat"],"argv":"[\"worker\"]"},
+  {"args":["-cwd=relative","prompt"],"argv":"[\"worker\"]","want":"invalid sandbox request"}
+]

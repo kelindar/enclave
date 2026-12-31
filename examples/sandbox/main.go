@@ -23,24 +23,28 @@ func main() {
 	if len(os.Args) != 2 {
 		env.ExitOnError(errors.New("usage: sandbox sprites|munito|upstash|cloudflare"))
 	}
-	var p enclave.Provider
-	switch os.Args[1] {
+	p, err := provider(os.Args[1])
+	env.ExitOnError(err)
+	env.ExitOnError(run(p, env.Name()))
+}
+
+func provider(name string) (enclave.Provider, error) {
+	switch name {
 	case "sprites":
 		e := env.MustLoadEnv("SPRITES_TOKEN")
-		p = sprites.New(e.Get("SPRITES_TOKEN"))
+		return sprites.New(e.Get("SPRITES_TOKEN")), nil
 	case "munito":
 		e := env.MustLoadEnv("MUNITO_API_KEY")
-		p = munito.New(e.Get("MUNITO_API_KEY"), munito.WithEndpoint(e.Get("MUNITO_ENDPOINT")))
+		return munito.New(e.Get("MUNITO_API_KEY"), munito.WithEndpoint(e.Get("MUNITO_ENDPOINT"))), nil
 	case "upstash":
 		e := env.MustLoadEnv("UPSTASH_BOX_API_KEY")
-		p = upstash.New(e.Get("UPSTASH_BOX_API_KEY"), upstash.WithEndpoint(e.Get("UPSTASH_BOX_BASE_URL")), upstash.WithRuntime("node"))
+		return upstash.New(e.Get("UPSTASH_BOX_API_KEY"), upstash.WithEndpoint(e.Get("UPSTASH_BOX_BASE_URL")), upstash.WithRuntime("node")), nil
 	case "cloudflare":
 		e := env.MustLoadEnv("ENCLAVE_CLOUDFLARE_URL", "ENCLAVE_CLOUDFLARE_TOKEN")
-		p = cloudflare.New(e.Get("ENCLAVE_CLOUDFLARE_URL"), e.Get("ENCLAVE_CLOUDFLARE_TOKEN"))
+		return cloudflare.New(e.Get("ENCLAVE_CLOUDFLARE_URL"), e.Get("ENCLAVE_CLOUDFLARE_TOKEN")), nil
 	default:
-		env.ExitOnError(fmt.Errorf("unknown provider %q", os.Args[1]))
+		return enclave.Provider{}, fmt.Errorf("unknown provider %q", name)
 	}
-	env.ExitOnError(run(p, env.Name()))
 }
 
 func run(p enclave.Provider, name string) (err error) {

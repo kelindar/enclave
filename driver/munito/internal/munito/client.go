@@ -556,8 +556,8 @@ func (c *Client) request(ctx context.Context, method string, target route, heade
 			Rejection: func(_ *http.Request, resp *http.Response) error { return responseError(resp) },
 		})
 	var failure *sandbox.Error
-	if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
-		errors.As(err, &failure) && failure.Outcome != sandbox.NotDispatched {
+	if errors.As(err, &failure) && failure.Outcome != sandbox.NotDispatched &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		failure.Outcome = sandbox.Unknown
 	}
 	return response, err
@@ -579,9 +579,11 @@ func responseError(response *http.Response) error {
 	case http.StatusUnprocessableEntity:
 		kind = sandbox.ErrInvalid
 	case http.StatusConflict:
-		if strings.Contains(message, "sandbox_not_running") || strings.Contains(message, "sandbox_paused") ||
-			strings.Contains(message, "sandbox_not_persistent") || strings.Contains(message, "sandbox_not_paused") {
-			kind = sandbox.ErrState
+		for _, code := range []string{"sandbox_not_running", "sandbox_paused", "sandbox_not_persistent", "sandbox_not_paused"} {
+			if strings.Contains(message, code) {
+				kind = sandbox.ErrState
+				break
+			}
 		}
 	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		kind = sandbox.ErrTemporary

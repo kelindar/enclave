@@ -15,7 +15,9 @@ import (
 	"github.com/kelindar/enclave/driver/cloudflare"
 )
 
-func main() {
+func main() { run() }
+
+func run(opts ...bench.Option) {
 	ctx := context.Background()
 	data := bytes.Repeat([]byte("x"), 4096)
 	provider := cloudflare.New("https://bridge.invalid", "fixture", cloudflare.WithHTTPClient(&http.Client{Transport: bridge(data)}))
@@ -53,7 +55,7 @@ func main() {
 			check(err)
 			check(session.Close())
 		})
-	})
+	}, opts...)
 }
 
 func check(err error) {

@@ -40,13 +40,7 @@ var _ sandbox.ProcessAttacher = (*Client)(nil)
 // OpenProcess opens the non-TTY exec stream with stdin enabled.
 func (c *Client) OpenProcess(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command) (sandbox.Process, error) {
 	const op = "open Sprite process"
-	target := (route{Path: "/exec", Err: validateRef(ref)}).Check(sandbox.ValidateCommand(cmd))
-	if target.Err == nil {
-		query := execQuery(cmd, false)
-		query.Set("stdin", "true")
-		target = target.WithQuery(query)
-	}
-	return c.openProcess(ctx, ref, target, op)
+	return c.openProcess(ctx, ref, execRoute(ref, cmd, false, true), op)
 }
 
 // AttachProcess reconnects to a surviving non-PTY exec session. It does not
@@ -71,19 +65,17 @@ func (c *Client) openProcess(ctx context.Context, ref sandbox.SandboxRef, target
 		return nil, err
 	}
 	p := &process{ref: sandbox.CommandRef{Sandbox: ref}}
-	p.Process = execwire.NewProcess(ctx, func() error { return closeExec(conn) }, func(data []byte) error {
-		frame := make([]byte, len(data)+1)
-		copy(frame[1:], data)
+	send := func(frame []byte) error {
 		if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 			return terminalWireError(op, err)
 		}
 		return nil
-	}, func() error {
-		if err := conn.WriteMessage(websocket.BinaryMessage, []byte{4}); err != nil {
-			return terminalWireError(op, err)
-		}
-		return nil
-	}, func(stdout, stderr io.Writer) (sandbox.Result, error) {
+	}
+	p.Process = execwire.NewProcess(ctx, func() error { return closeExec(conn) }, func(data []byte) error {
+		frame := make([]byte, len(data)+1)
+		copy(frame[1:], data)
+		return send(frame)
+	}, func() error { return send([]byte{4}) }, func(stdout, stderr io.Writer) (sandbox.Result, error) {
 		return readExecMessagesWithSession(conn, stdout, stderr, func(id string) { p.mu.Lock(); p.ref.ID = id; p.mu.Unlock() })
 	})
 	return p, nil
@@ -98,7 +90,7 @@ func (c *Client) OpenTerminal(ctx context.Context, ref sandbox.SandboxRef, cmd s
 // OpenTerminalWithOptions is OpenTerminal with initial PTY dimensions.
 func (c *Client) OpenTerminalWithOptions(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command, opts TerminalOptions) (sandbox.Terminal, error) {
 	const op = "open Sprite terminal"
-	target := execRoute(ref, cmd, true).RejectIf((opts.Rows == 0) != (opts.Cols == 0), op, "")
+	target := execRoute(ref, cmd, true, true).RejectIf((opts.Rows == 0) != (opts.Cols == 0), op, "")
 	terminal, err := c.openExecTerminal(ctx, ref, target, op)
 	if err != nil {
 		return nil, err
@@ -327,7 +319,7 @@ const websocketCloseTimeout = time.Second
 // output separate from stderr and provider-issued exit status.
 func (c *Client) ExecStream(ctx context.Context, ref sandbox.SandboxRef, cmd sandbox.Command, stdout, stderr io.Writer) (sandbox.Result, error) {
 	ctx = cmp.Or(ctx, context.Background())
-	conn, err := c.dialExec(ctx, ref, execRoute(ref, cmd, false), "exec Sprite")
+	conn, err := c.dialExec(ctx, ref, execRoute(ref, cmd, false, false), "exec Sprite")
 	if err != nil {
 		return sandbox.Result{}, err
 	}
@@ -346,67 +338,79 @@ func readExecMessagesWithSession(conn interface {
 		if err != nil {
 			return sandbox.Result{}, execStreamError(err)
 		}
+		var code *int
 		switch kind {
 		case websocket.BinaryMessage:
-			var tag [1]byte
-			if _, err := io.ReadFull(body, tag[:]); err != nil {
-				return sandbox.Result{}, execStreamError(err)
-			}
-			switch tag[0] {
-			case 1, 2:
-				if _, err := io.Copy(outputs[tag[0]-1], body); err != nil {
-					return sandbox.Result{}, execStreamError(err)
-				}
-			case 3:
-				var payload [2]byte
-				n, err := io.ReadFull(body, payload[:])
-				if n != 1 || !errors.Is(err, io.ErrUnexpectedEOF) {
-					return sandbox.Result{}, execStreamError(err)
-				}
-				return sandbox.Result{ExitCode: new(int(payload[0]))}, nil
-			default:
-				return sandbox.Result{}, execStreamError(nil)
-			}
+			code, err = readBinary(body, outputs)
 		case websocket.TextMessage:
-			var frame struct {
-				Type      string `json:"type"`
-				ExitCode  *int   `json:"exit_code"`
-				Code      *int   `json:"code"`
-				SessionID string `json:"session_id"`
-				TTY       bool   `json:"tty"`
-			}
-			text, err := io.ReadAll(io.LimitReader(body, (16<<10)+1))
-			if err != nil || len(text) > 16<<10 {
-				return sandbox.Result{}, execStreamError(err)
-			}
-			if bytes.HasPrefix(text, []byte("control:")) {
-				text = bytes.TrimPrefix(text, []byte("control:"))
-				if json.Unmarshal(text, &frame) != nil {
-					continue
-				}
-			}
-			if err := json.Unmarshal(text, &frame); err != nil {
-				return sandbox.Result{}, execStreamError(err)
-			}
-			switch frame.Type {
-			case "session_info":
-				if frame.TTY {
-					return sandbox.Result{}, execStreamError(nil)
-				}
-				if observe != nil && frame.SessionID != "" {
-					observe(frame.SessionID)
-				}
-			case "exit":
-				code := cmp.Or(frame.ExitCode, frame.Code)
-				if code == nil {
-					return sandbox.Result{}, execStreamError(nil)
-				}
-				return sandbox.Result{ExitCode: code}, nil
-			case "error":
-				return sandbox.Result{}, execStreamError(nil)
-			}
+			code, err = readControl(body, observe)
+		}
+		if err != nil || code != nil {
+			return sandbox.Result{ExitCode: code}, err
 		}
 	}
+}
+
+func readBinary(body io.Reader, outputs [2]io.Writer) (*int, error) {
+	var tag [1]byte
+	if _, err := io.ReadFull(body, tag[:]); err != nil {
+		return nil, execStreamError(err)
+	}
+	switch tag[0] {
+	case 1, 2:
+		if _, err := io.Copy(outputs[tag[0]-1], body); err != nil {
+			return nil, execStreamError(err)
+		}
+		return nil, nil
+	case 3:
+		var payload [2]byte
+		n, err := io.ReadFull(body, payload[:])
+		if n != 1 || !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, execStreamError(err)
+		}
+		return new(int(payload[0])), nil
+	default:
+		return nil, execStreamError(nil)
+	}
+}
+
+func readControl(body io.Reader, observe func(string)) (*int, error) {
+	var frame struct {
+		Type      string `json:"type"`
+		ExitCode  *int   `json:"exit_code"`
+		Code      *int   `json:"code"`
+		SessionID string `json:"session_id"`
+		TTY       bool   `json:"tty"`
+	}
+	text, err := io.ReadAll(io.LimitReader(body, (16<<10)+1))
+	if err != nil || len(text) > 16<<10 {
+		return nil, execStreamError(err)
+	}
+	text, prefixed := bytes.CutPrefix(text, []byte("control:"))
+	if err := json.Unmarshal(text, &frame); err != nil {
+		if prefixed {
+			return nil, nil
+		}
+		return nil, execStreamError(err)
+	}
+	switch frame.Type {
+	case "session_info":
+		if frame.TTY {
+			return nil, execStreamError(nil)
+		}
+		if observe != nil && frame.SessionID != "" {
+			observe(frame.SessionID)
+		}
+	case "exit":
+		code := cmp.Or(frame.ExitCode, frame.Code)
+		if code == nil {
+			return nil, execStreamError(nil)
+		}
+		return code, nil
+	case "error":
+		return nil, execStreamError(nil)
+	}
+	return nil, nil
 }
 
 func execStreamError(cause error) error {

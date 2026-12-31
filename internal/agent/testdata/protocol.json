@@ -1,0 +1,44 @@
+{
+  "unsupported ACP version": {
+    "responses": {"initialize": {"result":{"protocolVersion":2,"agentCapabilities":{}}}},
+    "category": "unsupported", "outcome": "not_dispatched"
+  },
+  "missing initialization": {
+    "responses": {"initialize": {"error":{"code":-32601,"message":"private"}}},
+    "category": "unsupported", "outcome": "not_dispatched"
+  },
+  "no resume method": {
+    "resume":true,
+    "responses": {"initialize":{"result":{"protocolVersion":1,"agentCapabilities":{}}}},
+    "category":"unsupported", "outcome":"not_dispatched"
+  },
+  "resume expired session": {
+    "resume":true,
+    "responses":{"session/resume":{"error":{"code":-32002,"message":"private"}}},
+    "category":"not_found", "outcome":"not_dispatched"
+  },
+  "invalid session parameters": {
+    "responses":{"session/new":{"error":{"code":-32602,"message":"private"}}},
+    "category":"invalid", "outcome":"not_dispatched"
+  },
+  "empty session ID": {
+    "responses":{"session/new":{"result":{"sessionId":""}}},
+    "category":"unknown", "outcome":"not_dispatched"
+  },
+  "sensitive session ID": {
+    "responses":{"session/new":{"result":{"sessionId":"private"}}},
+    "category":"unknown", "outcome":"not_dispatched"
+  },
+  "unrecognized error": {
+    "responses":{"session/prompt":{"error":{"code":-32099,"message":"private"}}},
+    "category":"unknown", "outcome":"unknown"
+  },
+  "sensitive stop reason": {
+    "responses":{"session/prompt":{"result":{"stopReason":"private"}}},
+    "category":"state", "outcome":"unknown"
+  },
+  "missing stop reason": {
+    "responses":{"session/prompt":{"result":{"stopReason":""}}},
+    "category":"unknown", "outcome":"unknown"
+  }
+}

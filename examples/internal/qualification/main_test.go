@@ -2,17 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/internal/agent"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
+	"github.com/kelindar/enclave/internal/qualification/demo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -98,6 +103,10 @@ func (c *demoClient) Run(ctx context.Context, req agent.Request, emit agent.Even
 	}
 	c.turns++
 	require.NoError(t, emit(agent.Event{Type: agent.SessionReady, Session: &ref}))
+	require.NoError(t, emit(agent.Event{Tool: &agent.ToolEvent{Name: "lookup"}}))
+	for _, update := range []acp.SessionUpdate{{}, acp.UpdateAgentMessageText("response"), {AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{}}} {
+		require.NoError(t, emit(agent.Event{Update: &acp.SessionNotification{Update: update}}))
+	}
 	prompt := req.Input[0].Text.Text
 	if prompt == "cancel" {
 		select {
@@ -183,7 +192,7 @@ func TestInteractiveChat(t *testing.T) {
 		MCPServers: []agent.MCPServer{{Auth: agent.EndpointCredential{Source: fixedSource{agent.Token{Value: "mcp-one"}}}}},
 		Outbound:   []agent.EndpointCredential{{Source: fixedSource{agent.Token{Value: "outbound-one"}}}},
 	}
-	next := promptBuilder(request, nil, "sprites", false)
+	next := promptBuilder(request, nil, fixtureSprites, false)
 	_, err := chatLoop(t.Context(), client, &savedState{}, next, "", strings.NewReader("first\nsecond\n/exit\n"))
 	require.NoError(t, err)
 	require.Equal(t, 2, client.turns)
@@ -206,4 +215,142 @@ func TestInteractiveChat(t *testing.T) {
 
 func textMessage(role, content string) agent.Message {
 	return agent.Message{Role: einowire.Role(role), Content: content}
+}
+
+func clearAgentEnv(t *testing.T) {
+	t.Helper()
+	for _, pair := range os.Environ() {
+		key, _, _ := strings.Cut(pair, "=")
+		if strings.HasPrefix(key, "ENCLAVE_AGENT_") {
+			t.Setenv(key, "")
+		}
+	}
+}
+func TestCLI(t *testing.T) {
+	data, err := os.ReadFile("testdata/cli.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Args                   []string
+		Argv, Model, URL, Want string
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	clearAgentEnv(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("SPRITES_TOKEN", "fixture")
+	require.NoError(t, os.WriteFile("bad", []byte("invalid"), 0600))
+	input, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	old := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() { os.Stdin = old; require.NoError(t, input.Close()) })
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.Args, " "), func(t *testing.T) {
+			t.Setenv("ENCLAVE_AGENT_ARGV", tc.Argv)
+			t.Setenv("ENCLAVE_AGENT_MODEL", tc.Model)
+			t.Setenv("ENCLAVE_AGENT_MODEL_URL", tc.URL)
+			err := run(flag.NewFlagSet("test", flag.ContinueOnError), tc.Args)
+			if tc.Want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.Want)
+		})
+	}
+}
+
+func TestEndpointSettings(t *testing.T) {
+	clearAgentEnv(t)
+	var state savedState
+	env := demo.Env{"ENCLAVE_AGENT_MCP_URL": "https://tools.example", "ENCLAVE_AGENT_OUTBOUND_URL": "https://service.example", "ENCLAVE_AGENT_MCP_RESOURCE_URI": "file:///a"}
+	for _, endpoint := range []string{"MODEL", "MCP", "OUTBOUND", "NEXT_OUTBOUND", "NEXT_MODEL", "NEXT_MCP"} {
+		prefix := "ENCLAVE_AGENT_" + endpoint
+		t.Setenv(prefix+"_TOKEN", "token")
+		t.Setenv(prefix+"_EXPIRES_AT", "bad")
+		req, err := state.request(env)
+		if strings.HasPrefix(endpoint, "NEXT_") {
+			require.NoError(t, err)
+			_, err = promptBuilder(req, env, fixtureSprites, false)(2, "rotate")
+		}
+		require.ErrorContains(t, err, prefix+"_EXPIRES_AT")
+		t.Setenv(prefix+"_EXPIRES_AT", "2030-01-01T00:00:00Z")
+	}
+	req, err := state.request(env)
+	require.NoError(t, err)
+	next := promptBuilder(req, env, fixtureSprites, false)
+	first, err := next(0, "first")
+	require.NoError(t, err)
+	require.Len(t, first.Input, 2)
+	rotated, err := next(2, "rotate")
+	require.NoError(t, err)
+	require.Equal(t, agent.External, rotated.Outbound[0].Delivery)
+	require.NotNil(t, rotated.MCPServers[0].Auth.Source)
+	_, err = promptBuilder(req, env, "upstash", true)(2, "rotate")
+	require.ErrorContains(t, err, "mutable")
+	state.Session.Sandbox.ID = savedID
+	_, err = state.request(env)
+	require.ErrorContains(t, err, "no agent session")
+}
+
+func TestChatErrors(t *testing.T) {
+	clearAgentEnv(t)
+	ctx := t.Context()
+	var s savedState
+	next := promptBuilder(agent.Request{}, nil, fixtureSprites, false)
+	_, err := chatLoop(ctx, nil, &s, next, "", iotest.ErrReader(io.ErrUnexpectedEOF))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = chatLoop(ctx, nil, &s, func(int, string) (agent.Request, error) { return agent.Request{}, io.ErrClosedPipe }, "", strings.NewReader("hello"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	s.History = []agent.Message{{Role: "unknown"}}
+	_, err = chatLoop(ctx, nil, &s, next, "", strings.NewReader("hello"))
+	require.Error(t, err)
+	s.Session.SessionID = "ready"
+	s.Session.Sandbox.ID = savedID
+	_, err = s.request(nil)
+	require.NoError(t, err)
+	require.NoError(t, s.cleanup(ctx, s.Session, "", false, func(context.Context, sandbox.SandboxRef) error { return nil }))
+	require.Error(t, saveState(filepath.Join(t.TempDir(), "missing", "state"), s))
+}
+
+func TestPromptRotation(t *testing.T) {
+	clearAgentEnv(t)
+	req := agent.Request{Outbound: []agent.EndpointCredential{{URL: "https://example.org"}}}
+	next := promptBuilder(req, nil, "upstash", false)
+	for i := range 3 {
+		got, err := next(i, "prompt")
+		require.NoError(t, err)
+		require.Equal(t, i == 0, len(got.Outbound) > 0)
+	}
+	got, err := promptBuilder(req, nil, "upstash", true)(0, "prompt")
+	require.NoError(t, err)
+	require.Empty(t, got.Outbound)
+	t.Setenv("ENCLAVE_AGENT_NEXT_MCP_TOKEN", "token")
+	_, err = next(2, "prompt")
+	require.NoError(t, err)
+}
+
+const savedID = "existing"
+
+func TestConfigFailures(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("ENCLAVE_CLOUDFLARE_URL", "%")
+	_, _, err := providerClient(bridgeName, nil)
+	require.Error(t, err)
+	require.NoError(t, os.WriteFile("go.mod", nil, 0600))
+	require.NoError(t, os.WriteFile(".env", []byte("bad"), 0600))
+	require.ErrorContains(t, run(flag.NewFlagSet("test", flag.ContinueOnError), []string{"-chat"}), ".env")
+}
+
+type interruptedClient struct{ turnClient }
+
+func (interruptedClient) Run(_ context.Context, _ agent.Request, emit agent.EventHandler) (agent.Result, error) {
+	ref := agent.SessionRef{Sandbox: sandbox.SandboxRef{ID: "new-workspace"}}
+	return agent.Result{Session: ref}, emit(agent.Event{Type: agent.SessionReady, Session: &ref})
+}
+func TestPersistenceErrors(t *testing.T) {
+	orphan := savedState{History: interruptedMessages()[1:]}
+	require.Error(t, orphan.reconcileHistory())
+	state := savedState{Pending: &pendingCreation{Provider: fixtureSprites, RequestID: "new"}}
+	_, err := runPrompts(t.Context(), interruptedClient{}, &state, []agent.Request{{}}, filepath.Join(t.TempDir(), "missing", "journal"), 0)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NotNil(t, state.Pending)
 }

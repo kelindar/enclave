@@ -122,6 +122,10 @@ func TestSandboxStream(t *testing.T) {
 	require.Equal(t, []string{"sh", "-c", "exit 7"}, p.command.Argv)
 	require.Equal(t, "output", stdout.String())
 	require.Equal(t, "diagnostic", stderr.String())
+	stderr.Reset()
+	_, err = box.Exec(ctx, Command{Argv: []string{"test"}, Stderr: &stderr})
+	require.NoError(t, err)
+	require.Equal(t, "diagnostic", stderr.String())
 }
 
 func TestSandboxOptions(t *testing.T) {
@@ -209,4 +213,43 @@ func TestConcurrentClose(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, 1, calls)
 	require.Equal(t, p.ref, p.deleted)
+}
+
+type failedReader struct{ *boxProvider }
+
+func (failedReader) ReadFile(context.Context, Ref, string, io.Writer) error {
+	return io.ErrUnexpectedEOF
+}
+func TestHandleErrors(t *testing.T) {
+	ctx := t.Context()
+	ref := Ref{ID: "test"}
+	broken := driver.Configure(nil, driver.ErrAuth, nil)
+	for name, tc := range map[string]struct {
+		p    Provider
+		ref  Ref
+		opts []Option
+		want error
+	}{
+		"bad options":  {broken, ref, []Option{nil}, driver.ErrInvalid},
+		"unconfigured": {broken, ref, nil, driver.ErrAuth},
+		"missing ID":   {Provider{}, Ref{}, nil, driver.ErrInvalid},
+		"name on open": {broken, ref, []Option{WithName("box")}, driver.ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box, err := Open(ctx, tc.p, tc.ref, tc.opts...)
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, box)
+		})
+	}
+	_, err := Create(ctx, broken)
+	require.ErrorIs(t, err, driver.ErrAuth)
+	p := &boxProvider{err: driver.ErrTemporary}
+	b, err := Create(ctx, driver.Configure(p, nil, nil))
+	require.ErrorIs(t, err, driver.ErrTemporary)
+	require.Nil(t, b)
+	p.err = nil
+	b, err = Open(ctx, driver.Configure(failedReader{p}, nil, nil), ref, WithDeleteOnClose(false))
+	require.NoError(t, err)
+	_, err = b.Read(ctx, "file")
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }

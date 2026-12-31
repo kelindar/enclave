@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	urlpkg "net/url"
 	"strings"
@@ -54,6 +55,20 @@ func (t endpointTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if req.URL.Host != t.host || t.scheme != "" && req.URL.Scheme != t.scheme {
 		return nil, errors.New("request redirected outside configured endpoint")
 	}
+	response, err := t.base.RoundTrip(t.request(req))
+	if err != nil || response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
+		return response, err
+	}
+	if response.Body != nil {
+		if err := response.Body.Close(); err != nil {
+			slog.Debug("Failed to close rejected response body")
+		}
+	}
+	return nil, acp.NewAuthRequired(nil)
+}
+
+// Apply credentials and the current turn without modifying the caller's request.
+func (t endpointTransport) request(req *http.Request) *http.Request {
 	clone := req.Clone(req.Context())
 	for key, value := range t.headers {
 		if value == "" {
@@ -63,17 +78,10 @@ func (t endpointTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		clone.Header.Set(key, value)
 	}
 	clone.Header.Del(einowire.TurnHeader)
-	if id, _ := req.Context().Value(turnIDKey{}).(string); id != "" {
+	if id, ok := req.Context().Value(turnIDKey{}).(string); ok && id != "" {
 		clone.Header.Set(einowire.TurnHeader, id)
 	}
-	response, err := t.base.RoundTrip(clone)
-	if err == nil && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
-		return nil, acp.NewAuthRequired(nil)
-	}
-	return response, err
+	return clone
 }
 
 func protocolError(err error) error {

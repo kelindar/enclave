@@ -3,12 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/einowire"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -219,4 +221,61 @@ func decodeMessage(t *testing.T, raw string) Message {
 	var m Message
 	require.NoError(t, json.Unmarshal([]byte(raw), &m))
 	return m
+}
+
+func TestModelEndpoint(t *testing.T) {
+	for name, tc := range map[string]struct {
+		model ModelConfig
+		valid bool
+	}{
+		"preconfigured": {valid: true},
+		"HTTP":          {model: ModelConfig{Name: "m", BaseURL: "http://local"}, valid: true},
+		"HTTPS":         {model: ModelConfig{Name: "m", BaseURL: "https://local"}, valid: true},
+		"null in name":  {model: ModelConfig{Name: "a\x00b", BaseURL: "https://local"}},
+		"invalid URL":   {model: ModelConfig{Name: "m", BaseURL: "https://local/%"}},
+		"user in URL":   {model: ModelConfig{Name: "m", BaseURL: "https://user@local"}},
+		"fragment":      {model: ModelConfig{Name: "m", BaseURL: "https://local/#part"}},
+		"other scheme":  {model: ModelConfig{Name: "m", BaseURL: "ftp://local"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !tc.valid {
+				assert.ErrorIs(t, ValidateEino(tc.model), sandbox.ErrInvalid)
+				return
+			}
+			launch := EinoLaunch(sandbox.Command{Argv: []string{testWorker}})
+			cmd, err := launch.Start(t.Context(), nil, fixtureRef, tc.model, Token{})
+			require.NoError(t, err)
+			assert.NotContains(t, cmd.Env, "ENCLAVE_MODEL_TOKEN")
+		})
+	}
+}
+
+func TestWorkerSettings(t *testing.T) {
+	cmd := sandbox.Command{Argv: []string{testWorker}}
+	_, err := WorkerLaunch(cmd, Request{History: []Message{}}, true)
+	assert.ErrorIs(t, err, sandbox.ErrUnsupported)
+	generic, err := WorkerLaunch(cmd, Request{}, true)
+	require.NoError(t, err)
+	got, err := generic.Start(t.Context(), nil, fixtureRef, ModelConfig{}, Token{})
+	assert.NoError(t, err)
+	assert.Equal(t, cmd, got)
+	assert.ErrorIs(t, EinoLaunch(sandbox.Command{}).Validate(ModelConfig{}), sandbox.ErrInvalid)
+	_, err = einoPromptMeta(Request{Settings: EinoSettings{Temperature: new(float32(math.NaN()))}})
+	assert.Error(t, err)
+	s := new(liveSession)
+	assert.ErrorIs(t, s.validate(Text("hi"), nil, true), sandbox.ErrUnsupported)
+}
+
+func TestTurnMessages(t *testing.T) {
+	for name, raw := range map[string]string{
+		"missing messages": `{}`,
+		"missing role":     `{"messages":[{}]}`,
+		"orphan result":    `{"messages":[{"role":"tool","tool_call_id":"x"}]}`,
+		"invalid JSON":     "{",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := einoMessages(acp.Meta{einowire.Key: json.RawMessage(raw)}, nil)
+			assert.Error(t, err)
+		})
+	}
 }

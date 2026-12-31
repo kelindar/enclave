@@ -3,6 +3,7 @@ package munito
 import (
 	"cmp"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"net"
@@ -64,41 +65,39 @@ func (c *Client) OpenProcess(ctx context.Context, ref sandbox.SandboxRef, cmd sa
 		_ = client.Close()
 		return nil, sshFailure("open Munito SSH session", sandbox.ErrTemporary, sandbox.NotDispatched, nil)
 	}
-	input, err := session.StdinPipe()
-	if err != nil {
-		_ = client.Close()
-		return nil, sshFailure("open Munito SSH stdin", sandbox.ErrTemporary, sandbox.NotDispatched, nil)
+	return startSSH(ctx, session, client.Close, cmd)
+}
+
+func startSSH(ctx context.Context, session *ssh.Session, closeClient func() error, cmd sandbox.Command) (sandbox.Process, error) {
+	p := &sshProcess{closeClient: sync.OnceValue(closeClient), done: make(chan struct{})}
+	var err error
+	if p.stdin, err = session.StdinPipe(); err != nil {
+		return nil, sshFailure("open Munito SSH stdin", sandbox.ErrTemporary, sandbox.NotDispatched, p.Close())
 	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = client.Close()
-		return nil, sshFailure("open Munito SSH stdout", sandbox.ErrTemporary, sandbox.NotDispatched, nil)
+	if p.stdout, err = session.StdoutPipe(); err != nil {
+		return nil, sshFailure("open Munito SSH stdout", sandbox.ErrTemporary, sandbox.NotDispatched, p.Close())
 	}
-	stderr, err := session.StderrPipe()
-	if err != nil {
-		_ = client.Close()
-		return nil, sshFailure("open Munito SSH stderr", sandbox.ErrTemporary, sandbox.NotDispatched, nil)
+	if p.stderr, err = session.StderrPipe(); err != nil {
+		return nil, sshFailure("open Munito SSH stderr", sandbox.ErrTemporary, sandbox.NotDispatched, p.Close())
 	}
 	if err := session.Start(sshCommand(cmd)); err != nil {
-		_ = client.Close()
-		return nil, sshFailure("start Munito SSH command", sandbox.ErrUnknown, sandbox.Unknown, nil)
+		return nil, sshFailure("start Munito SSH command", sandbox.ErrUnknown, sandbox.Unknown, p.Close())
 	}
-	p := &sshProcess{closeClient: sync.OnceValue(client.Close), stdin: input, stdout: stdout, stderr: stderr, done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
 	go func() {
 		defer close(p.done)
 		defer stop()
 		defer p.Close()
 		err := session.Wait()
-		if err == nil {
+		var exit *ssh.ExitError
+		switch {
+		case err == nil:
 			p.result.ExitCode = new(0)
-			return
-		}
-		if exit, ok := err.(*ssh.ExitError); ok && exit.ExitStatus() >= 0 {
+		case errors.As(err, &exit):
 			p.result.ExitCode = new(exit.ExitStatus())
-			return
+		default:
+			p.err = sshFailure("wait for Munito SSH command", sandbox.ErrUnknown, sandbox.Unknown, nil)
 		}
-		p.err = sshFailure("wait for Munito SSH command", sandbox.ErrUnknown, sandbox.Unknown, nil)
 	}()
 	return p, nil
 }

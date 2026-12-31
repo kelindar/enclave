@@ -2,6 +2,7 @@ package einowire_test
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/kelindar/enclave/agent"
@@ -10,13 +11,10 @@ import (
 )
 
 func TestMessageReplay(t *testing.T) {
-	const saved = `[
- {"role":"user","content":"before","user_input_multi_content":[{"type":"image_url","image":{"url":"old","detail":"high"},"extra":{"index":1}}]},
- {"role":"assistant","content":"","tool_calls":[{"id":"id","type":"function","function":{"name":"lookup","arguments":"{}","signature":"abc"},"index":0}],"extension":{"id":9007199254740993}},
- {"role":"tool","content":"answer","tool_call_id":"id"}
- ]`
+	saved, err := os.ReadFile("testdata/history.json")
+	require.NoError(t, err)
 	var turn agent.Turn
-	require.NoError(t, json.Unmarshal([]byte(saved), &turn.History))
+	require.NoError(t, json.Unmarshal(saved, &turn.History))
 	require.Len(t, turn.History, 3)
 	user, assistant, reply := turn.History[0], turn.History[1], turn.History[2]
 	assert.Equal(t, agent.User, user.Role)
@@ -27,7 +25,7 @@ func TestMessageReplay(t *testing.T) {
 	assert.Equal(t, reply.ToolCallID, assistant.ToolCalls[0].ID)
 	data, err := json.Marshal(turn.History)
 	require.NoError(t, err)
-	assert.JSONEq(t, saved, string(data))
+	assert.JSONEq(t, string(saved), string(data))
 	assert.Contains(t, string(data), "9007199254740993")
 
 	turn.History[0].Content = "edited"
@@ -44,16 +42,42 @@ func TestMessageReplay(t *testing.T) {
 }
 
 func TestMessageParts(t *testing.T) {
-	for _, raw := range []string{
-		`{"role":"user","content":"","multi_content":[{"type":"text","text":"old"}],"user_input_multi_content":[{"type":"text","text":"new"}]}`,
-		`{"role":"user","content":"","multi_content":[{"type":"image_url","image_url":{"uri":"file://legacy"}}]}`,
-		`{"role":"assistant","content":"","assistant_output_multi_content":[{"type":"reasoning","reasoning":{"text":"ok","signature":"signed"}}]}`,
-	} {
-		var m agent.Message
-		require.NoError(t, json.Unmarshal([]byte(raw), &m))
-		require.NotEmpty(t, m.Parts)
-		data, err := json.Marshal(m)
-		require.NoError(t, err)
-		assert.JSONEq(t, raw, string(data))
+	for name, raw := range readMessages(t, "parts") {
+		t.Run(name, func(t *testing.T) {
+			var m agent.Message
+			require.NoError(t, json.Unmarshal(raw, &m))
+			assert.NotEmpty(t, m.Parts)
+			data, err := json.Marshal(m)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(raw), string(data))
+		})
 	}
+}
+
+func TestMalformedMessage(t *testing.T) {
+	for name, raw := range readMessages(t, "malformed") {
+		t.Run(name, func(t *testing.T) {
+			original := agent.Message{Role: agent.User, Content: "keep"}
+			m := original
+			assert.Error(t, json.Unmarshal(raw, &m))
+			assert.Equal(t, original, m)
+		})
+	}
+}
+
+func readMessages(t *testing.T, name string) map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name + ".json")
+	require.NoError(t, err)
+	var messages map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &messages))
+	require.NotEmpty(t, messages)
+	return messages
+}
+
+func TestSystemContent(t *testing.T) {
+	message := agent.Message{Role: agent.System, Parts: []agent.Part{{Type: "text", Text: "hello"}}}
+	data, err := json.Marshal(message)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"role":"system","content":"","multi_content":[{"type":"text","text":"hello"}]}`, string(data))
 }

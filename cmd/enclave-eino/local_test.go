@@ -1,101 +1,101 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestLocalExecution(t *testing.T) {
-	root := t.TempDir()
-	handlers, err := localHandlers(t.Context(), root, []string{"filesystem", "shell"})
-	require.NoError(t, err)
-	_, run, err := handlers[0].BeforeAgent(t.Context(), &adk.ChatModelAgentContext{})
+func skillWorkspace(t *testing.T) string {
+	t.Helper()
+	cwd := t.TempDir()
+	require.NoError(t, os.CopyFS(cwd, os.DirFS("testdata/workspace")))
+	return cwd
+}
+
+func workspaceTools(t *testing.T, cwd string, enabled ...string) map[string]tool.BaseTool {
+	t.Helper()
+	handlers, err := localHandlers(t.Context(), cwd, enabled)
 	require.NoError(t, err)
 	tools := make(map[string]tool.BaseTool)
-	for _, item := range run.Tools {
-		info, err := item.Info(t.Context())
+	for _, handler := range handlers {
+		_, run, err := handler.BeforeAgent(t.Context(), &adk.ChatModelAgentContext{})
 		require.NoError(t, err)
-		tools[info.Name] = item
+		for _, item := range run.Tools {
+			info, err := item.Info(t.Context())
+			require.NoError(t, err)
+			tools[info.Name] = item
+		}
 	}
+	return tools
+}
+
+func TestLocalExecution(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "worker's dir")
+	require.NoError(t, os.Mkdir(root, 0755))
+	tools := workspaceTools(t, root, fileTools, shellTools)
 	file := filepath.Join(root, "output.txt")
 	args, err := json.Marshal(map[string]string{"file_path": file, "content": "fixture-data"})
 	require.NoError(t, err)
-	_, err = tools["write_file"].(tool.InvokableTool).InvokableRun(t.Context(), string(args))
+	write, ok := tools["write_file"].(tool.InvokableTool)
+	require.True(t, ok)
+	_, err = write.InvokableRun(t.Context(), string(args))
 	require.NoError(t, err)
 	data, err := os.ReadFile(file)
 	require.NoError(t, err)
-	require.Equal(t, "fixture-data", string(data))
-	reader, err := tools["execute"].(tool.StreamableTool).StreamableRun(t.Context(), `{"command":"printf fixture-shell"}`)
-	require.NoError(t, err)
-	defer reader.Close()
-	var output strings.Builder
-	for {
-		chunk, err := reader.Recv()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		output.WriteString(chunk)
-	}
-	require.Contains(t, output.String(), "fixture-shell")
-	reader, err = tools["execute"].(tool.StreamableTool).StreamableRun(t.Context(), `{"command":"pwd"}`)
-	require.NoError(t, err)
-	defer reader.Close()
-	chunk, err := reader.Recv()
-	require.NoError(t, err)
-	require.Equal(t, root+"\n", chunk)
-}
+	assert.Equal(t, "fixture-data", string(data))
 
-func TestLocalHandlersTools(t *testing.T) {
-	for _, scenario := range []struct {
-		name              string
-		enabled, expected []string
-	}{
-		{"filesystem", []string{"filesystem"}, []string{"edit_file", "glob", "grep", "ls", "read_file", "write_file"}},
-		{"shell", []string{"shell"}, []string{"execute"}},
+	shell, ok := tools[executeTool].(tool.StreamableTool)
+	require.True(t, ok)
+	for name, tc := range map[string]struct{ args, want string }{
+		"output":    {`{"command":"echo fixture-shell"}`, "fixture-shell\n"},
+		"directory": {`{"command":"pwd"}`, root + "\n"},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			handlers, err := localHandlers(t.Context(), t.TempDir(), scenario.enabled)
+		t.Run(name, func(t *testing.T) {
+			reader, err := shell.StreamableRun(t.Context(), tc.args)
 			require.NoError(t, err)
-			require.Len(t, handlers, 1)
-			_, runContext, err := handlers[0].BeforeAgent(t.Context(), &adk.ChatModelAgentContext{})
-			require.NoError(t, err)
-			names := make([]string, 0, len(runContext.Tools))
-			for _, item := range runContext.Tools {
-				info, err := item.Info(t.Context())
+			defer reader.Close()
+			var output strings.Builder
+			for {
+				chunk, err := reader.Recv()
+				if errors.Is(err, io.EOF) {
+					break
+				}
 				require.NoError(t, err)
-				names = append(names, info.Name)
+				output.WriteString(chunk)
 			}
-			sort.Strings(names)
-			require.Equal(t, scenario.expected, names)
+			assert.Equal(t, tc.want, output.String())
 		})
 	}
 }
 
-func TestLocalHandlersSkills(t *testing.T) {
-	root := t.TempDir()
-	skillDir := filepath.Join(root, "skills", "report")
-	require.NoError(t, os.MkdirAll(skillDir, 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: report\ndescription: make reports\n---\nUse the report format."), 0644))
-
-	handlers, err := localHandlers(context.Background(), root, []string{"skills"})
-	require.NoError(t, err)
-	require.Len(t, handlers, 1)
-	_, runContext, err := handlers[0].BeforeAgent(context.Background(), &adk.ChatModelAgentContext{})
-	require.NoError(t, err)
-	require.Len(t, runContext.Tools, 1)
-	info, err := runContext.Tools[0].Info(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "skill", info.Name)
-	require.Contains(t, info.Desc, "report")
+func TestLocalTools(t *testing.T) {
+	root := skillWorkspace(t)
+	for enabled, want := range map[string][]string{
+		fileTools:  {"edit_file", "glob", "grep", "ls", "read_file", "write_file"},
+		shellTools: {executeTool},
+		skillTools: {"skill"},
+	} {
+		t.Run(enabled, func(t *testing.T) {
+			got := workspaceTools(t, root, enabled)
+			assert.Equal(t, want, slices.Sorted(maps.Keys(got)))
+			if enabled == skillTools {
+				require.Contains(t, got, "skill")
+				info, err := got["skill"].Info(t.Context())
+				require.NoError(t, err)
+				assert.Contains(t, info.Desc, "report")
+			}
+		})
+	}
 }

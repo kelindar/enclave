@@ -20,17 +20,14 @@ type Session struct {
 	history []Message
 }
 
-// NewSession starts a conversation in an existing sandbox on the first Run.
-func (c *Client) NewSession(box sandbox.SandboxRef) *Session {
-	return &Session{client: c, ref: SessionRef{Sandbox: box}, history: []Message{}}
-}
-
-// OpenSession binds a saved reference. The first Run resumes it remotely.
-func (c *Client) OpenSession(ref SessionRef) (*Session, error) {
-	if ref.SessionID == "" || ref.Sandbox.ID == "" {
-		return nil, sandbox.Invalid("open session")
+// NewSession binds a validated reference. A saved conversation must resume
+// with caller-supplied history. A fresh conversation starts with an empty slice.
+func (c *Client) NewSession(ref SessionRef) *Session {
+	s := &Session{client: c, ref: ref}
+	if ref.SessionID == "" {
+		s.history = []Message{}
 	}
-	return &Session{client: c, ref: ref}, nil
+	return s
 }
 
 // CloseClient releases the client owned by a standalone SDK session.

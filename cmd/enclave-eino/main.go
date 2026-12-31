@@ -1,14 +1,10 @@
 package main
 
-import (
-	"os"
-)
+import "os"
 
 func main() {
-	w := &worker{sessions: make(map[string]*session)}
-	conn, start := newAgentConnection(w, os.Stdout, os.Stdin)
-	w.peer.Store(conn)
+	w, start := newWorker(os.Stdout, os.Stdin)
 	start()
-	<-conn.Done()
+	<-w.peer.Done()
 	w.close()
 }

@@ -70,8 +70,11 @@ func decodePrompt(meta acp.Meta) (prompt, error) {
 		v := &check.History[i]
 		v.Role = einowire.Role(m.Role)
 		v.ToolCallID = m.ToolCallID
-		for _, c := range m.ToolCalls {
-			v.ToolCalls = append(v.ToolCalls, einowire.ToolCall{ID: c.ID, Name: c.Function.Name})
+		if len(m.ToolCalls) != 0 {
+			v.ToolCalls = make([]einowire.ToolCall, len(m.ToolCalls))
+			for j, c := range m.ToolCalls {
+				v.ToolCalls[j] = einowire.ToolCall{ID: c.ID, Name: c.Function.Name}
+			}
 		}
 	}
 	return p, check.Validate()
@@ -83,16 +86,29 @@ func media(src schema.MessagePartCommon) *einowire.Media {
 
 func (m *historyMessage) loadParts() bool {
 	role := einowire.Role(m.Role)
-	switch {
-	case len(m.Input) > 0 && role != einowire.User,
-		len(m.Output) > 0 && role != einowire.Assistant,
-		len(m.Legacy) > 0 && role == einowire.Tool:
+	if !m.loadInput(role) || !m.loadOutput(role) || !m.loadLegacy(role) {
 		return false
 	}
-	if m.Input != nil {
-		m.UserInputMultiContent = make([]schema.MessageInputPart, len(m.Input))
+
+	// The model retains a pointer to the embedded Message. Drop the temporary slices.
+	m.Input, m.Output, m.Legacy = nil, nil, nil
+	return true
+}
+
+// Keep empty content arrays distinct from omitted ones when replaying history.
+func initParts[T, U any](dst *[]T, src []U) {
+	if src != nil {
+		*dst = make([]T, len(src))
 	}
-	for i, v := range m.Input {
+}
+
+func (m *historyMessage) loadInput(role einowire.Role) bool {
+	if len(m.Input) > 0 && role != einowire.User {
+		return false
+	}
+	initParts(&m.UserInputMultiContent, m.Input)
+	for i := range m.Input {
+		v := &m.Input[i]
 		p := einowire.Part{Type: string(v.Type), Text: v.Text}
 		if v.Image != nil {
 			p.Image = media(v.Image.MessagePartCommon)
@@ -112,10 +128,16 @@ func (m *historyMessage) loadParts() bool {
 		}
 		m.UserInputMultiContent[i] = v.MessageInputPart
 	}
-	if m.Output != nil {
-		m.AssistantGenMultiContent = make([]schema.MessageOutputPart, len(m.Output))
+	return true
+}
+
+func (m *historyMessage) loadOutput(role einowire.Role) bool {
+	if len(m.Output) > 0 && role != einowire.Assistant {
+		return false
 	}
-	for i, v := range m.Output {
+	initParts(&m.AssistantGenMultiContent, m.Output)
+	for i := range m.Output {
+		v := &m.Output[i]
 		p := einowire.Part{Type: string(v.Type), Text: v.Text}
 		if v.Image != nil {
 			p.Image = media(v.Image.MessagePartCommon)
@@ -132,10 +154,16 @@ func (m *historyMessage) loadParts() bool {
 		}
 		m.AssistantGenMultiContent[i] = v.MessageOutputPart
 	}
-	if m.Legacy != nil {
-		m.MultiContent = make([]schema.ChatMessagePart, len(m.Legacy))
+	return true
+}
+
+func (m *historyMessage) loadLegacy(role einowire.Role) bool {
+	if len(m.Legacy) > 0 && role == einowire.Tool {
+		return false
 	}
-	for i, v := range m.Legacy {
+	initParts(&m.MultiContent, m.Legacy)
+	for i := range m.Legacy {
+		v := &m.Legacy[i]
 		p := einowire.Part{Type: string(v.Type), Text: v.Text}
 		if x := v.ImageURL; x != nil {
 			p.Image = &einowire.Media{URL: &x.URL, URI: x.URI}
@@ -155,8 +183,5 @@ func (m *historyMessage) loadParts() bool {
 		}
 		m.MultiContent[i] = v.ChatMessagePart
 	}
-
-	// The model retains a pointer to the embedded Message. Drop the temporary slices.
-	m.Input, m.Output, m.Legacy = nil, nil, nil
 	return true
 }

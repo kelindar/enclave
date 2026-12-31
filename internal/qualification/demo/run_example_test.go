@@ -30,6 +30,7 @@ func TestDemoLifecycle(t *testing.T) {
 }
 
 type exampleSandbox struct {
+	fail          string
 	file          []byte
 	exit, deletes int
 }
@@ -43,20 +44,45 @@ func (*exampleSandbox) Status(context.Context, sandbox.SandboxRef) (sandbox.Stat
 }
 
 func (p *exampleSandbox) Exec(context.Context, sandbox.SandboxRef, sandbox.Command) (sandbox.Result, error) {
+	switch p.fail {
+	case "exec":
+		return sandbox.Result{}, io.ErrUnexpectedEOF
+	case "status":
+		return sandbox.Result{}, nil
+	}
 	return sandbox.Result{ExitCode: &p.exit}, nil
 }
 
 func (p *exampleSandbox) WriteFile(_ context.Context, _ sandbox.SandboxRef, _ string, src io.Reader) (err error) {
+	if p.fail == "write" {
+		return io.ErrShortWrite
+	}
 	p.file, err = io.ReadAll(src)
 	return err
 }
 
 func (p *exampleSandbox) ReadFile(_ context.Context, _ sandbox.SandboxRef, _ string, dst io.Writer) error {
+	if p.fail == "read" {
+		return io.ErrUnexpectedEOF
+	}
 	_, err := dst.Write(p.file)
 	return err
 }
 
 func (p *exampleSandbox) Delete(context.Context, sandbox.SandboxRef) error {
 	p.deletes++
+	if p.fail == "delete" {
+		return sandbox.ErrTemporary
+	}
 	return nil
+}
+
+func TestDemoErrors(t *testing.T) {
+	for fail, want := range map[string]string{"exec": "run uname", "status": "did not exit", "read": "verify example", "write": "write example", "delete": "delete sandbox"} {
+		t.Run(fail, func(t *testing.T) {
+			p := &exampleSandbox{fail: fail}
+			assert.ErrorContains(t, Run(p, "demo", nil), want)
+			assert.Equal(t, 1, p.deletes)
+		})
+	}
 }

@@ -53,15 +53,11 @@ func WithSandbox(provider sandbox.Provider, recoveryInput string, create func(co
 	}
 	fmt.Printf("Sandbox reference: %s\n", encoded)
 
-	var saved sandbox.SandboxRef
-	if err := json.Unmarshal(encoded, &saved); err != nil {
-		return fmt.Errorf("load sandbox reference: %w", err)
-	}
-	status, err := WaitForProvisioning(ctx, provider, saved)
+	status, err := WaitForProvisioning(ctx, provider, ref)
 	if err != nil {
 		return err
 	}
-	return check(ctx, saved, status)
+	return check(ctx, ref, status)
 }
 
 func checkSandbox(ctx context.Context, provider sandbox.Provider, ref sandbox.SandboxRef) error {

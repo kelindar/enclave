@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/kelindar/enclave/internal/einowire"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -239,4 +242,174 @@ func TestInterleavedRedaction(t *testing.T) {
 	}
 	require.Equal(t, "before [redacted] after", text)
 	require.Equal(t, []string{"message:before ", "message:[redacted]", "thought:thinking", "message:", "thought: again", "message: after"}, events)
+}
+
+func activePeer(t *testing.T) *peer {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	return &peer{turnCtx: ctx, cancel: cancel, sessionID: nativeSession}
+}
+
+func TestRequestRouting(t *testing.T) {
+	for name, id := range map[string]string{"inactive": "", "mismatched session": "another"} {
+		t.Run(name, func(t *testing.T) {
+			p := activePeer(t)
+			p.sessionID = id
+			p.emit = func(Event) error { t.Fatal("unexpected callback"); return nil }
+			update := acp.SessionNotification{SessionId: nativeSession, Update: acp.UpdateAgentMessageText("text")}
+			assert.NoError(t, p.SessionUpdate(t.Context(), update))
+			response, err := p.RequestPermission(t.Context(), acp.RequestPermissionRequest{SessionId: nativeSession})
+			assert.NoError(t, err)
+			assert.NotNil(t, response.Outcome.Cancelled)
+			assert.Empty(t, p.output)
+		})
+	}
+}
+
+func TestToolUpdates(t *testing.T) {
+	p := activePeer(t)
+	tool := ToolEvent{ID: "call", Name: lookupTool, Status: "completed"}
+	meta, err := acp.NewMeta(map[string]any{einowire.ToolKey: tool})
+	require.NoError(t, err)
+	var observed *ToolEvent
+	p.emit = func(e Event) error { observed = e.Tool; return nil }
+	update := acp.SessionNotification{SessionId: nativeSession, Update: acp.UpdateToolCall("call"), Meta: meta}
+	require.NoError(t, p.SessionUpdate(t.Context(), update))
+	assert.Equal(t, &tool, observed)
+	update.Meta[einowire.ToolKey] = json.RawMessage("false")
+	err = p.SessionUpdate(t.Context(), update)
+	require.Error(t, err)
+	assert.ErrorIs(t, p.SessionUpdate(t.Context(), update), err)
+	assert.ErrorIs(t, p.fail(sandbox.ErrState), err)
+	assert.ErrorIs(t, p.turnCtx.Err(), context.Canceled)
+}
+
+func TestRedactionBoundary(t *testing.T) {
+	const token = "secret"
+	for name, chunks := range map[string][]string{
+		"middle": {"left ", "se", "cr", "et right"},
+		"shared": {"left s", "ec", "ret right"},
+		"whole":  {"left ", token, " right"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var parts []*acp.ContentBlockText
+			for _, chunk := range chunks {
+				parts = append(parts, &acp.ContentBlockText{Text: chunk})
+			}
+			assert.False(t, redactChunks(parts, []string{token}))
+			assert.Equal(t, "left [redacted] right", joinedText(parts))
+		})
+	}
+	_, err := redactJSON([]byte("{"), []string{token})
+	assert.Error(t, err)
+}
+
+func TestPendingThoughts(t *testing.T) {
+	p := activePeer(t)
+	p.secrets = []string{"credential"}
+	count := 0
+	p.emit = func(Event) error { count++; return nil }
+	update := acp.SessionNotification{SessionId: nativeSession, Update: acp.UpdateAgentThoughtText("before cre")}
+	require.NoError(t, p.SessionUpdate(t.Context(), update))
+	update.Update = acp.UpdatePlan()
+	for range 30 {
+		require.NoError(t, p.SessionUpdate(t.Context(), update))
+	}
+	assert.Equal(t, 1, count)
+	require.NoError(t, p.SessionUpdate(t.Context(), update))
+	assert.Equal(t, 33, count)
+	assert.Empty(t, p.pending)
+}
+
+func TestInvalidPermission(t *testing.T) {
+	malformed := acp.Meta{"invalid": json.RawMessage("{")}
+	for name, tc := range map[string]struct {
+		secrets []string
+		meta    acp.Meta
+	}{
+		"removed options":  {secrets: []string{"options"}},
+		"invalid metadata": {meta: malformed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := activePeer(t)
+			p.secrets = tc.secrets
+			req := acp.RequestPermissionRequest{SessionId: nativeSession, Meta: tc.meta, Options: []acp.PermissionOption{{OptionId: "approve"}}}
+			response, err := p.RequestPermission(t.Context(), req)
+			assert.NoError(t, err)
+			assert.NotNil(t, response.Outcome.Cancelled)
+			assert.ErrorIs(t, p.err, sandbox.ErrState)
+		})
+	}
+	p := activePeer(t)
+	p.emit = func(Event) error { return nil }
+	p.permission = func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+		return cancelledPermission(), nil
+	}
+	assert.ErrorIs(t, p.emitPermission(acp.RequestPermissionRequest{Meta: malformed}), sandbox.ErrState)
+}
+
+func TestObserverErrors(t *testing.T) {
+	for name, kind := range map[string]EventType{"pending": SessionUpdate, "resolved": PermissionResolved} {
+		t.Run(name, func(t *testing.T) {
+			p := activePeer(t)
+			p.secrets = []string{"credential"}
+			p.emit = func(e Event) error {
+				if e.Type == kind {
+					return sandbox.ErrConflict
+				}
+				return nil
+			}
+			p.pending = []acp.SessionNotification{{SessionId: nativeSession, Update: acp.UpdateAgentMessageText("cre")}}
+			response, err := p.RequestPermission(t.Context(), acp.RequestPermissionRequest{SessionId: nativeSession})
+			assert.NoError(t, err)
+			assert.NotNil(t, response.Outcome.Cancelled)
+			assert.ErrorIs(t, p.err, sandbox.ErrConflict)
+		})
+	}
+	p := activePeer(t)
+	p.emit = func(Event) error { return nil }
+	bad := acp.UpdateAgentMessageText("text")
+	bad.AgentMessageChunk.Content.Text.Meta = acp.Meta{"bad": json.RawMessage("{")}
+	err := p.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: nativeSession, Update: bad})
+	assert.ErrorIs(t, err, sandbox.ErrState)
+	assert.Empty(t, p.output)
+}
+
+func TestPermissionOutcome(t *testing.T) {
+	for _, name := range []string{"handler error", "invalid outcome", "cancelled decision", "cancelled request", "turn ended", "turn failed", "bad metadata"} {
+		t.Run(name, func(t *testing.T) {
+			p := activePeer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := acp.RequestPermissionRequest{SessionId: nativeSession, Options: []acp.PermissionOption{{Kind: acp.PermissionOptionKindRejectOnce, OptionId: "reject"}}}
+			p.permission = func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+				decision := cancelledPermission()
+				switch name {
+				case "handler error":
+					return decision, sandbox.ErrState
+				case "invalid outcome":
+					return acp.RequestPermissionResponse{}, nil
+				case "cancelled request":
+					cancel()
+				case "turn ended":
+					_, err := p.finish()
+					assert.NoError(t, err)
+				case "turn failed":
+					assert.ErrorIs(t, p.fail(sandbox.ErrAuth), sandbox.ErrAuth)
+				case "bad metadata":
+					decision.Meta = acp.Meta{"malformed": json.RawMessage("{")}
+				}
+				return decision, nil
+			}
+			response, err := p.RequestPermission(ctx, req)
+			require.NoError(t, err)
+			if name == "cancelled decision" {
+				assert.NotNil(t, response.Outcome.Cancelled)
+				return
+			}
+			require.NotNil(t, response.Outcome.Selected)
+			assert.Equal(t, req.Options[0].OptionId, response.Outcome.Selected.OptionId)
+		})
+	}
 }

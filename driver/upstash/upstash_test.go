@@ -24,9 +24,22 @@ func TestSnapshot(t *testing.T) {
 		assert.Equal(t, map[string]any{"mode": "custom", "denied_cidrs": nil, "allowed_cidrs": nil, "allowed_domains": []any{"example.org"}}, body["network_policy"])
 		_, _ = w.Write([]byte(`{"id":"box_1","name":"chat","status":"running"}`))
 	})
-	p := upstash.New("key", upstash.WithEndpoint("https://fixture.example"), upstash.WithSnapshot("seed"), upstash.WithAllowedDomains("example.org"),
+	p := upstash.New("key", upstash.WithHTTPClient(&http.Client{}), upstash.WithEndpoint("https://fixture.example"), upstash.WithSnapshot("seed"), upstash.WithAllowedDomains("example.org"),
 		upstash.WithHeaders(map[string]map[string]string{"gateway.example": {"Authorization": "fixture"}}))
 	ref, err := driver.Create(t.Context(), p, "chat")
 	require.NoError(t, err)
 	require.Equal(t, "box_1", ref.ID)
+}
+
+func TestNilOption(t *testing.T) {
+	_, err := driver.Bind(upstash.New("key", nil))
+	require.ErrorIs(t, err, driver.ErrInvalid)
+}
+
+func TestRuntime(t *testing.T) {
+	client := &http.Client{Transport: conformance.HTTP(t, nil, conformance.Exchange{Request: "POST /v2/box", JSON: `{"name":"task","runtime":"node"}`, Response: `{"id":"fresh"}`})}
+	source := upstash.New("key", upstash.WithHTTPClient(client), upstash.WithRuntime("node"))
+	got, err := driver.Create(t.Context(), source, "task")
+	require.NoError(t, err)
+	assert.Equal(t, "fresh", got.ID)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -26,34 +27,21 @@ func doubleDecode(meta acp.Meta) (prompt, error) {
 }
 
 func TestDecodePrompt(t *testing.T) {
-	for _, tc := range []struct {
-		name, raw string
-		valid     bool
-	}{
-		{"empty", `{"history":[]}`, true},
-		{"empty lists", `{"history":[{"role":"user","multi_content":[],"user_input_multi_content":[]}]}`, true},
-		{"settings", `{"history":[],"settings":{"instructions":"hello","max_steps":2,"temperature":0.2,"local_tools":["shell"]}}`, true},
-		{"tools", `{"history":[{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"},"extra":{"signature":"abc"}}]},{"role":"tool","tool_call_id":"a","content":"ok","tool_name":"read"}]}`, true},
-		{"media", `{"history":[{"role":"user","multi_content":[{"type":"image_url","image_url":{"uri":"file://x"}}],"user_input_multi_content":[{"type":"image_url","image":{"base64data":"YQ==","detail":"high"}},{"type":"file_url","file":{"url":"x","name":"doc"}},{"type":"tool_search_result","tool_search_result":{}}]},{"role":"assistant","assistant_output_multi_content":[{"type":"reasoning","reasoning":{"text":"ok","signature":"abc"}},{"type":"audio_url","audio":{"url":"x"}},{"type":"video_url","video":{"url":"y"}}],"extra":{"model":"test"}}]}`, true},
-		{"missing", `{}`, false},
-		{"null", `{"history":[null]}`, false},
-		{"settings invalid", `{"history":[],"settings":{"local_tools":["unknown"]}}`, false},
-		{"unresolved", `{"history":[{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"read"}}]}]}`, false},
-		{"unlinked", `{"history":[{"role":"tool","tool_call_id":"a"}]}`, false},
-		{"wrong role", `{"history":[{"role":"assistant","user_input_multi_content":[{"type":"text"}]}]}`, false},
-		{"conflicting sources", `{"history":[{"role":"user","user_input_multi_content":[{"type":"file_url","file":{"url":"x","base64data":"AA=="}}]}]}`, false},
-		{"missing media", `{"history":[{"role":"user","multi_content":[{"type":"image_url"}]}]}`, false},
-		{"misplaced legacy", `{"history":[{"role":"user","user_input_multi_content":[{"type":"text","image_url":{"url":"x"}}]}]}`, false},
-		{"misplaced output", `{"history":[{"role":"assistant","assistant_output_multi_content":[{"type":"text","file":{"url":"x"}}]}]}`, false},
-		{"misplaced reasoning", `{"history":[{"role":"user","user_input_multi_content":[{"type":"text","reasoning":{}}]}]}`, false},
-		{"missing reasoning", `{"history":[{"role":"assistant","assistant_output_multi_content":[{"type":"reasoning"}]}]}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			meta := acp.Meta{einowire.Key: json.RawMessage(tc.raw)}
+	data, err := os.ReadFile("testdata/prompts.json")
+	require.NoError(t, err)
+	var cases map[string]struct {
+		Valid  bool
+		Prompt json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	require.NotEmpty(t, cases)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			meta := acp.Meta{einowire.Key: tc.Prompt}
 			want, err := doubleDecode(meta)
-			require.Equal(t, tc.valid, err == nil)
+			require.Equal(t, tc.Valid, err == nil)
 			got, err := decodePrompt(meta)
-			if !tc.valid {
+			if !tc.Valid {
 				assert.Error(t, err)
 				return
 			}
@@ -62,6 +50,8 @@ func TestDecodePrompt(t *testing.T) {
 		})
 	}
 }
+
+const textHistory = "text"
 
 func promptHistory(n int, kind string) []einowire.Message {
 	var out []einowire.Message
@@ -72,12 +62,12 @@ func promptHistory(n int, kind string) []einowire.Message {
 			user.Parts = []einowire.Part{{Type: "text", Text: "Inspect this screenshot."}, {Type: "image_url", Image: &einowire.Media{MIMEType: "image/png", Base64Data: new(strings.Repeat("AQID", 32768))}}}
 		}
 		answer := einowire.Message{Role: einowire.Assistant, Content: strings.Repeat("The patch passes all package tests. ", 8)}
-		if kind == "text" {
+		if kind == textHistory {
 			out = append(out, user, answer, user, answer)
 			continue
 		}
 		id := "call-" + string(rune('A'+i/4))
-		call := einowire.ToolCall{ID: id, Type: "function", Name: "shell", Arguments: `{"command":"go test ./..."}`}
+		call := einowire.ToolCall{ID: id, Type: "function", Name: shellTools, Arguments: `{"command":"go test ./..."}`}
 		out = append(out, user,
 			einowire.Message{Role: einowire.Assistant, ToolCalls: []einowire.ToolCall{call}},
 			einowire.Message{Role: einowire.Tool, ToolCallID: id, Content: strings.Repeat("ok example.org/package 0.033s\n", 32)},
@@ -90,7 +80,7 @@ func BenchmarkDecodePrompt(b *testing.B) {
 	for _, tc := range []struct {
 		name, kind string
 		n          int
-	}{{"text4", "text", 4}, {"tools40", "tools", 40}, {"tools200", "tools", 200}, {"image40", "image", 40}} {
+	}{{"text4", textHistory, 4}, {"tools40", "tools", 40}, {"tools200", "tools", 200}, {"image40", "image", 40}} {
 		b.Run(tc.name, func(b *testing.B) {
 			meta, err := acp.NewMeta(map[string]any{einowire.Key: einowire.Prompt{History: promptHistory(tc.n, tc.kind)}})
 			require.NoError(b, err)

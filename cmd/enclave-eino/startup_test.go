@@ -2,10 +2,11 @@ package main
 
 import (
 	"bytes"
-	"github.com/stretchr/testify/require"
 	"io"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 type readProbe struct {
@@ -19,10 +20,10 @@ func (r readProbe) Read([]byte) (int, error) {
 
 func TestAgentStartup(t *testing.T) {
 	called := make(chan struct{})
-	connection, start := newAgentConnection(nil, bytes.NewBuffer(nil), readProbe{called: called})
+	w, start := newWorker(bytes.NewBuffer(nil), readProbe{called: called})
 	defer func() {
 		start()
-		<-connection.Done()
+		<-w.peer.Done()
 	}()
 
 	select {

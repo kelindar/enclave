@@ -1,0 +1,15 @@
+{
+  "scalar message": 7,
+  "invalid role type": {"role":false},
+  "invalid call ID type": {"role":"assistant","tool_calls":[{"id":1}]},
+  "invalid function name type": {"role":"assistant","tool_calls":[{"function":{"name":false}}]},
+  "invalid part type": {"role":"user","user_input_multi_content":[{"type":true}]},
+  "invalid media type": {"role":"user","user_input_multi_content":[{"image":{"url":4}}]},
+  "legacy image in modern input": {"role":"user","user_input_multi_content":[{"image_url":{"url":"x"}}]},
+  "modern image in legacy input": {"role":"user","multi_content":[{"image":{"url":"x"}}]},
+  "modern video in legacy input": {"role":"user","multi_content":[{"video":{"url":"x"}}]},
+  "modern audio in legacy input": {"role":"user","multi_content":[{"audio":{"url":"x"}}]},
+  "modern file in legacy input": {"role":"user","multi_content":[{"file":{"url":"x"}}]},
+  "assistant input": {"role":"assistant","user_input_multi_content":[{"type":"text"}]},
+  "user output": {"role":"user","assistant_output_multi_content":[{"type":"text"}]}
+}

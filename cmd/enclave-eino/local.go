@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	localbackend "github.com/cloudwego/eino-ext/adk/backend/local"
@@ -22,17 +23,8 @@ func localHandlers(ctx context.Context, cwd string, enabled []string) ([]adk.Cha
 	if len(enabled) == 0 {
 		return nil, nil
 	}
-	var filesystemEnabled, shellEnabled, skillsEnabled bool
-	for _, name := range enabled {
-		switch name {
-		case "filesystem":
-			filesystemEnabled = true
-		case "shell":
-			shellEnabled = true
-		case "skills":
-			skillsEnabled = true
-		}
-	}
+	filesystemEnabled := slices.Contains(enabled, fileTools)
+	shellEnabled := slices.Contains(enabled, shellTools)
 
 	backend, err := localbackend.NewBackend(ctx, &localbackend.Config{})
 	if err != nil {
@@ -60,7 +52,7 @@ func localHandlers(ctx context.Context, cwd string, enabled []string) ([]adk.Cha
 		}
 		handlers = append(handlers, handler)
 	}
-	if skillsEnabled {
+	if slices.Contains(enabled, skillTools) {
 		skillBackend, err := skill.NewBackendFromFilesystem(ctx, &skill.BackendFromFilesystemConfig{
 			Backend: backend,
 			BaseDir: filepath.Join(cwd, "skills"),

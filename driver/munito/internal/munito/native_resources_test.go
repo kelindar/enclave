@@ -3,10 +3,12 @@ package munito
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -122,4 +124,44 @@ func TestResolveRequest(t *testing.T) {
 			require.Empty(t, ref)
 		})
 	}
+}
+
+func TestListFilters(t *testing.T) {
+	for name, opts := range map[string]SandboxListOptions{
+		"status": {Status: "bogus"}, "negative": {Limit: -1}, "too many": {Limit: 101}, "cursor": {After: "x\x00"},
+		"empty field": {Metadata: []string{"a="}}, "nul": {Metadata: []string{"a=b\x00"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := testRoutes(t).ListSandboxes(t.Context(), opts)
+			assert.ErrorIs(t, err, sandbox.ErrInvalid)
+		})
+	}
+	c := testRoutes(t, conformance.Exchange{Request: "GET /sandboxes", Response: `[{"id":"a"}]`}, conformance.Exchange{Request: "GET /sandboxes", Response: "1"})
+	_, err := c.ListSandboxes(t.Context(), SandboxListOptions{}, SandboxListOptions{})
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+	page, err := c.ListSandboxes(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []SandboxInfo{{ID: "a"}}, page.Data)
+	_, err = c.ListSandboxes(t.Context())
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+	_, err = c.ResolveRequest(t.Context(), "")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+}
+
+func TestResourceLists(t *testing.T) {
+	for name, body := range map[string]string{
+		"scalar": "1", "missing": "{}", "null": `{"data":null}`, "bad field": `{"data":false}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := testRoutes(t, conformance.Exchange{Request: "GET /networks", Response: body})
+			_, err := c.ListNetworks(t.Context())
+			assert.ErrorIs(t, err, sandbox.ErrUnknown)
+		})
+	}
+	for _, name := range []string{"", strings.Repeat("a", 64), "-first", "last-", "a.", "high{", "?"} {
+		assert.ErrorIs(t, validateDNSLabel("test", name), sandbox.ErrInvalid)
+	}
+	assert.NoError(t, validateDNSLabel("test", "a-1"))
+	_, err := testRoutes(t).JoinNetwork(t.Context(), fixtureRef, "..")
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }

@@ -302,12 +302,17 @@ No credentials, network calls to providers or model inference are involved.
 
 ## Testing
 
-Go skips nested modules. From the repository root, run the full suite with
+Run `.github/coverage.sh` from the repository root to test every module with the race detector.
+CI requires 95% statement coverage across the workspace and 95% line coverage on changed code.
+The [lint configuration](.golangci.yml) applies to changes in all modules.
+
+The masking MC/DC report records whether each condition independently affects a decision.
+CI requires 100% for decisions with multiple conditions and reports single-condition checks alongside them.
+To check the 100% target locally and inspect the missing cases in `coverage/mcdc.json`, run
 
 ```sh
-for dir in . driver/* examples cmd/bench cmd/enclave-eino; do
-    (cd "$dir" && go test -race ./...) || exit 1
-done
+go install github.com/shrydev2020/gomcdc/v2@v2.1.1
+.github/mcdc.sh --fail-under-mcdc-masking=100
 ```
 
 [Provider checks](examples/internal/qualification) run offline by default.

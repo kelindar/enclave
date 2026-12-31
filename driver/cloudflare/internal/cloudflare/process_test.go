@@ -65,7 +65,7 @@ func TestRawProcessFrames(t *testing.T) {
 		}
 		assert.Equal(t, "stdin", frame.Type)
 		assert.Equal(t, []byte("hello"), frame.Data)
-		if !assert.NoError(t, conn.WriteJSON(execEvent{Type: "stdout", Data: []byte("hello")})) {
+		if !assert.NoError(t, conn.WriteJSON(execEvent{Type: standardOutput, Data: []byte("hello")})) {
 			return
 		}
 		if !assert.NoError(t, conn.ReadJSON(&frame)) {
