@@ -49,24 +49,20 @@ func TestResourceRouting(t *testing.T) {
 		{Http: &acp.McpServerHttpInline{Name: "denied", Type: "http", Url: makeGateway(&denied, true)}},
 		{Http: &acp.McpServerHttpInline{Name: "allowed", Type: "http", Url: makeGateway(&allowed, false)}},
 	}
-	connections, err := (&worker{}).connectMCP(t.Context(), servers)
+	s, err := newSession(t.Context(), t.TempDir(), servers)
 	require.NoError(t, err)
-	defer func() {
-		for _, conn := range connections {
-			_ = conn.session.Close()
-		}
-	}()
+	defer s.close()
 	link := &acp.ResourceLink{Uri: uri, Name: "attachment"}
-	_, err = readResource(t.Context(), connections, link.Uri, link.Meta)
+	_, err = readResource(t.Context(), s.mcp, link.Uri, link.Meta)
 	require.Error(t, err)
 	require.Zero(t, denied.Load())
 	require.Zero(t, allowed.Load())
 	link.Meta = acp.Meta{"enclave.dev/mcp-server": json.RawMessage(`"allowed"`)}
-	resource, err := readResource(t.Context(), connections, link.Uri, link.Meta)
+	resource, err := readResource(t.Context(), s.mcp, link.Uri, link.Meta)
 	require.NoError(t, err)
 	require.Equal(t, "private", resource.Contents[0].Text)
 	link.Meta = acp.Meta{"enclave.dev/mcp-server": json.RawMessage(`"denied"`)}
-	_, err = readResource(t.Context(), connections, link.Uri, link.Meta)
+	_, err = readResource(t.Context(), s.mcp, link.Uri, link.Meta)
 	require.Error(t, err)
 	var auth *acp.RequestError
 	require.ErrorAs(t, err, &auth)
@@ -74,7 +70,7 @@ func TestResourceRouting(t *testing.T) {
 	require.Equal(t, int32(1), denied.Load())
 	require.Equal(t, int32(1), allowed.Load(), "denied resource must never be sent to another gateway")
 	link.Meta = acp.Meta{"enclave.dev/mcp-server": json.RawMessage(`"unknown"`)}
-	_, err = readResource(t.Context(), connections, link.Uri, link.Meta)
+	_, err = readResource(t.Context(), s.mcp, link.Uri, link.Meta)
 	require.Error(t, err)
 	require.Equal(t, int32(1), allowed.Load())
 }

@@ -13,9 +13,7 @@ import (
 
 func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer func() { err = protocolError(err) }()
-	w.mu.Lock()
-	s := w.sessions[string(req.SessionId)]
-	w.mu.Unlock()
+	s := w.lookup(req.SessionId)
 	if s == nil {
 		return acp.PromptResponse{}, fmt.Errorf("unknown session %q", req.SessionId)
 	}
@@ -53,11 +51,11 @@ func (w *worker) Prompt(ctx context.Context, req acp.PromptRequest) (_ acp.Promp
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	tools := compose.ToolsNodeConfig{Tools: flattenTools(s.mcp), ExecuteSequentially: true}
+	tools := compose.ToolsNodeConfig{Tools: s.tools, ExecuteSequentially: true}
 	if len(meta.Settings.LocalTools) > 0 {
 		tools.ToolCallMiddlewares = []compose.ToolMiddleware{observeTools(meta.Settings.LocalTools, func(ctx context.Context, n acp.SessionNotification) error {
 			n.SessionId = req.SessionId
-			return w.peer.Load().SessionUpdate(ctx, n)
+			return w.peer.SessionUpdate(ctx, n)
 		})}
 	}
 	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{

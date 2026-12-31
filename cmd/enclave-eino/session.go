@@ -6,8 +6,8 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 
+	"github.com/cloudwego/eino/components/tool"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/kelindar/enclave/internal/einowire"
 )
@@ -17,14 +17,15 @@ var workerVersion = "dev"
 
 type worker struct {
 	mu       sync.Mutex
-	sessions map[string]*session
-	peer     atomic.Pointer[acp.AgentSideConnection]
+	sessions map[acp.SessionId]*session
+	peer     *acp.AgentSideConnection
 }
 
 type session struct {
 	mu      sync.Mutex
 	workDir string
-	mcp     []*mcpConnection
+	mcp     []mcpConnection
+	tools   []tool.BaseTool
 }
 
 func (w *worker) Initialize(_ context.Context, req acp.InitializeRequest) (acp.InitializeResponse, error) {
@@ -51,49 +52,58 @@ func (w *worker) Initialize(_ context.Context, req acp.InitializeRequest) (acp.I
 	}, nil
 }
 
-func (w *worker) NewSession(ctx context.Context, req acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
-	defer func() { err = protocolError(err) }()
-	ctx, err = turnContext(ctx, req.Meta)
+func (w *worker) NewSession(ctx context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	ctx, err := turnContext(ctx, req.Meta)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
 	if !filepath.IsAbs(req.Cwd) {
 		return acp.NewSessionResponse{}, errors.New("absolute cwd is required")
 	}
-	conn, err := w.connectMCP(ctx, req.McpServers)
-	if err != nil {
+	id := acp.SessionId("eino-" + rand.Text())
+	if err := w.open(ctx, id, req.Cwd, req.McpServers); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	id := "eino-" + rand.Text()
-	s := &session{workDir: req.Cwd, mcp: conn}
-	w.mu.Lock()
-	w.sessions[id] = s
-	w.mu.Unlock()
-	return acp.NewSessionResponse{SessionId: acp.SessionId(id)}, nil
+	return acp.NewSessionResponse{SessionId: id}, nil
 }
 
-func (w *worker) ResumeSession(ctx context.Context, req acp.ResumeSessionRequest) (_ acp.ResumeSessionResponse, err error) {
-	defer func() { err = protocolError(err) }()
-	ctx, err = turnContext(ctx, req.Meta)
+func (w *worker) ResumeSession(ctx context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	ctx, err := turnContext(ctx, req.Meta)
 	if err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
 	if req.SessionId == "" || !filepath.IsAbs(req.Cwd) {
 		return acp.ResumeSessionResponse{}, errors.New("session ID and absolute cwd are required")
 	}
-	w.mu.Lock()
-	_, ok := w.sessions[string(req.SessionId)]
-	w.mu.Unlock()
-	if !ok {
-		connections, err := w.connectMCP(ctx, req.McpServers)
-		if err != nil {
-			return acp.ResumeSessionResponse{}, err
-		}
-		w.mu.Lock()
-		w.sessions[string(req.SessionId)] = &session{workDir: req.Cwd, mcp: connections}
-		w.mu.Unlock()
+	if w.lookup(req.SessionId) != nil {
+		return acp.ResumeSessionResponse{}, nil
 	}
-	return acp.ResumeSessionResponse{}, nil
+	return acp.ResumeSessionResponse{}, w.open(ctx, req.SessionId, req.Cwd, req.McpServers)
+}
+
+func (w *worker) lookup(id acp.SessionId) *session {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sessions[id]
+}
+
+func (w *worker) open(ctx context.Context, id acp.SessionId, cwd string, servers []acp.McpServer) error {
+	s, err := newSession(ctx, cwd, servers)
+	if err != nil {
+		return protocolError(err)
+	}
+
+	// Another resume can finish while MCP connects.
+	w.mu.Lock()
+	existing := w.sessions[id]
+	if existing == nil {
+		w.sessions[id] = s
+	}
+	w.mu.Unlock()
+	if existing != nil {
+		s.close()
+	}
+	return nil
 }
 
 // The ACP SDK cancels the context of the registered prompt before calling this
@@ -132,25 +142,26 @@ func (w *worker) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp
 
 func (w *worker) delete(id acp.SessionId) {
 	w.mu.Lock()
-	s := w.sessions[string(id)]
-	delete(w.sessions, string(id))
+	s := w.sessions[id]
+	delete(w.sessions, id)
 	w.mu.Unlock()
-	if s == nil {
-		return
-	}
-	for _, conn := range s.mcp {
-		_ = conn.session.Close()
+	if s != nil {
+		s.close()
 	}
 }
 
 func (w *worker) close() {
 	w.mu.Lock()
-	ids := make([]string, 0, len(w.sessions))
-	for id := range w.sessions {
-		ids = append(ids, id)
-	}
+	sessions := w.sessions
+	w.sessions = make(map[acp.SessionId]*session)
 	w.mu.Unlock()
-	for _, id := range ids {
-		w.delete(acp.SessionId(id))
+	for _, s := range sessions {
+		s.close()
+	}
+}
+
+func (s *session) close() {
+	for _, conn := range s.mcp {
+		_ = conn.session.Close()
 	}
 }

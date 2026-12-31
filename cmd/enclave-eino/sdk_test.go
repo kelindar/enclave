@@ -30,12 +30,10 @@ func (p *pipeProvider) Status(context.Context, sandbox.SandboxRef) (sandbox.Stat
 func (p *pipeProvider) OpenProcess(context.Context, sandbox.SandboxRef, sandbox.Command) (sandbox.Process, error) {
 	p.starts++
 	a, b := net.Pipe()
-	w := &worker{sessions: make(map[string]*session)}
-	conn, start := newAgentConnection(w, b, b)
-	w.peer.Store(conn)
+	w, start := newWorker(b, b)
 	start()
-	go func() { <-conn.Done(); w.close(); _ = b.Close() }()
-	return &pipeWorker{a, conn.Done(), p.gateway}, nil
+	go func() { <-w.peer.Done(); w.close(); _ = b.Close() }()
+	return &pipeWorker{a, w.peer.Done(), p.gateway}, nil
 }
 
 type pipeWorker struct {

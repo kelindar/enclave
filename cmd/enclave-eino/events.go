@@ -49,7 +49,7 @@ func (w *worker) readMessage(ctx context.Context, id acp.SessionId, output *adk.
 }
 
 func (w *worker) emitText(ctx context.Context, id acp.SessionId, message *schema.Message) error {
-	peer := w.peer.Load()
+	peer := w.peer
 	if peer == nil {
 		return nil
 	}
@@ -101,7 +101,7 @@ func (c *turnCollector) add(ctx context.Context, w *worker, id acp.SessionId, me
 			c.usage.TotalTokens += int64(value.TotalTokens)
 		}
 	}
-	peer := w.peer.Load()
+	peer := w.peer
 	switch message.Role {
 	case schema.Assistant:
 		c.messages = append(c.messages, message)

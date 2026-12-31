@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	officialmcp "github.com/cloudwego/eino-ext/components/tool/mcp/officialmcp"
-	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,10 +17,9 @@ import (
 type mcpConnection struct {
 	name    string
 	session *mcp.ClientSession
-	tools   []tool.BaseTool
 }
 
-func promptParts(ctx context.Context, content []acp.ContentBlock, connections []*mcpConnection) (string, []schema.MessageInputPart, error) {
+func promptParts(ctx context.Context, content []acp.ContentBlock, connections []mcpConnection) (string, []schema.MessageInputPart, error) {
 	var builder strings.Builder
 	var parts []schema.MessageInputPart
 	var multimodal bool
@@ -83,7 +81,7 @@ func resourcePart(mimeType, encoded string) schema.MessageInputPart {
 	}
 }
 
-func readResource(ctx context.Context, connections []*mcpConnection, uri string, meta acp.Meta) (*mcp.ReadResourceResult, error) {
+func readResource(ctx context.Context, connections []mcpConnection, uri string, meta acp.Meta) (*mcp.ReadResourceResult, error) {
 	const key = "enclave.dev/mcp-server"
 	var name string
 	if _, specified := meta[key]; specified {
@@ -103,24 +101,18 @@ func readResource(ctx context.Context, connections []*mcpConnection, uri string,
 	return nil, errors.New("resource link references an unknown MCP server")
 }
 
-func flattenTools(connections []*mcpConnection) []tool.BaseTool {
-	var result []tool.BaseTool
-	for _, connection := range connections {
-		result = append(result, connection.tools...)
+func newSession(ctx context.Context, cwd string, servers []acp.McpServer) (_ *session, err error) {
+	s := &session{workDir: cwd}
+	if len(servers) == 0 {
+		return s, nil
 	}
-	return result
-}
-
-func (w *worker) connectMCP(ctx context.Context, servers []acp.McpServer) (_ []*mcpConnection, err error) {
-	connections := make([]*mcpConnection, 0, len(servers))
-	names := make(map[string]bool, len(servers))
 	defer func() {
 		if err != nil {
-			for _, conn := range connections {
-				_ = conn.session.Close()
-			}
+			s.close()
 		}
 	}()
+	s.mcp = make([]mcpConnection, 0, len(servers))
+	names := make(map[string]bool, len(servers))
 	for _, server := range servers {
 		name, transport, err := mcpTransport(server)
 		if err != nil {
@@ -135,14 +127,14 @@ func (w *worker) connectMCP(ctx context.Context, servers []acp.McpServer) (_ []*
 		if err != nil {
 			return nil, err
 		}
+		s.mcp = append(s.mcp, mcpConnection{name: name, session: connected})
 		tools, err := officialmcp.GetTools(ctx, &officialmcp.Config{Cli: connected, ServerName: name})
 		if err != nil {
-			_ = connected.Close()
 			return nil, err
 		}
-		connections = append(connections, &mcpConnection{name: name, session: connected, tools: tools})
+		s.tools = append(s.tools, tools...)
 	}
-	return connections, nil
+	return s, nil
 }
 
 func mcpTransport(server acp.McpServer) (string, mcp.Transport, error) {

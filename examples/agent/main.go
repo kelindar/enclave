@@ -21,7 +21,7 @@ func main() {
 	}
 }
 
-func run() (err error) {
+func run() error {
 	if len(os.Args) != 3 {
 		return errors.New("provide a JSON sandbox reference and a prompt")
 	}
@@ -39,15 +39,16 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, session.Close()) }()
-	result, err := session.Run(ctx, os.Args[2], func(e agent.Event) error {
-		if e.Type == agent.SessionReady {
-			return json.NewEncoder(os.Stderr).Encode(e.Session)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
+	result, err := session.Run(ctx, os.Args[2], printSession)
+	if err == nil {
+		err = json.NewEncoder(os.Stdout).Encode(result)
 	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	return errors.Join(err, session.Close())
+}
+
+func printSession(e agent.Event) error {
+	if e.Type == agent.SessionReady {
+		return json.NewEncoder(os.Stderr).Encode(e.Session)
+	}
+	return nil
 }
