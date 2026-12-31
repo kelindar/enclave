@@ -146,7 +146,7 @@ func validateMessages(messages []Message, complete bool) error {
 			return errors.New("invalid transcript role")
 		}
 		for _, p := range m.Parts {
-			if !p.valid(p.kind(m.Role)) {
+			if !p.valid(m.Role) {
 				return errors.New("invalid transcript content part")
 			}
 		}
@@ -157,7 +157,22 @@ func validateMessages(messages []Message, complete bool) error {
 	return nil
 }
 
-func (p Part) valid(kind string) bool {
+func (p Part) valid(role Role) bool {
+	reason, search := p.extra["reasoning"], p.extra["tool_search_result"]
+	if reason != nil && (len(reason) == 0 || reason[0] != '{') || search != nil && (len(search) == 0 || search[0] != '{') {
+		return false
+	}
+	return PartCheck{Part: p, Legacy: p.legacy, Reasoning: reason != nil, Search: search != nil}.Valid(role)
+}
+
+// PartCheck carries only the fields needed to validate a native content block.
+type PartCheck struct {
+	Part
+	Legacy, Reasoning, Search bool
+}
+
+func (p PartCheck) Valid(role Role) bool {
+	legacy := p.Legacy || role == System
 	media := [4]*Media{p.Image, p.Audio, p.Video, p.File}
 	types := [...]string{"image_url", "audio_url", "video_url", "file_url"}
 	for i, src := range media {
@@ -168,7 +183,7 @@ func (p Part) valid(kind string) bool {
 			continue
 		}
 		url := src.URL != nil && *src.URL != ""
-		if kind == "multi_content" {
+		if legacy {
 			if url == (src.URI != "") {
 				return false
 			}
@@ -180,16 +195,15 @@ func (p Part) valid(kind string) bool {
 			return false
 		}
 	}
-	reason, search := p.extra["reasoning"], p.extra["tool_search_result"]
-	if reason != nil || search != nil {
-		return p.Text == "" && (kind == "assistant_output_multi_content" && p.Type == "reasoning" && len(reason) > 0 && reason[0] == '{' && search == nil ||
-			kind == "user_input_multi_content" && p.Type == "tool_search_result" && len(search) > 0 && search[0] == '{' && reason == nil)
+	if p.Reasoning || p.Search {
+		return !legacy && p.Text == "" && (role == Assistant && p.Type == "reasoning" && p.Reasoning && !p.Search ||
+			role == User && p.Type == "tool_search_result" && p.Search && !p.Reasoning)
 	}
 	switch p.Type {
 	case "text", "image_url", "audio_url", "video_url":
 		return true
 	case "file_url":
-		return kind != "assistant_output_multi_content"
+		return legacy || role != Assistant
 	default:
 		return false
 	}
