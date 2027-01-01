@@ -51,6 +51,7 @@ type idleCreator interface {
 	CreateWithIdleTimeout(context.Context, CreateOptions, time.Duration) (SandboxRef, error)
 }
 
+// CreateWithIdleTimeout uses native idle control where available and warns on fallback.
 func CreateWithIdleTimeout(ctx context.Context, s Source, name string, timeout time.Duration) (SandboxRef, error) {
 	if name == "" {
 		var id [12]byte

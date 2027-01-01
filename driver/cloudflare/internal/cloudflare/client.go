@@ -79,6 +79,7 @@ func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptio
 	return c.create(ctx, opts, headers, 0)
 }
 
+// CreateWithIdleTimeout applies the timeout after creation when the bridge supports it.
 func (c *Client) CreateWithIdleTimeout(ctx context.Context, opts sandbox.CreateOptions, timeout time.Duration) (sandbox.SandboxRef, error) {
 	return c.create(ctx, opts, nil, timeout)
 }

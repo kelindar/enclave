@@ -277,7 +277,7 @@ func (t *terminal) handleText(data []byte) (*int, error) {
 			return nil, execStreamError(nil)
 		}
 		return message.ExitCode, nil
-	case "error":
+	case errorEvent:
 		return nil, terminalWireError("read Sprite terminal", errors.New(cmp.Or(message.Error, "Sprite terminal failed")))
 	default:
 		return nil, nil
@@ -407,7 +407,7 @@ func readControl(body io.Reader, observe func(string)) (*int, error) {
 			return nil, execStreamError(nil)
 		}
 		return code, nil
-	case "error":
+	case errorEvent:
 		return nil, execStreamError(nil)
 	}
 	return nil, nil

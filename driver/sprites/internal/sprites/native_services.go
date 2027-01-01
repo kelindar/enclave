@@ -24,17 +24,20 @@ type Service struct {
 	} `json:"runtime,omitempty"`
 }
 
+// ServiceProcess defines the command and environment for a service.
 type ServiceProcess struct {
 	Argv []string          `json:"argv"`
 	Cwd  string            `json:"cwd,omitempty"`
 	Env  map[string]string `json:"env,omitempty"`
 }
 
+// ServiceEndpoint identifies the protocol and port a service listens on.
 type ServiceEndpoint struct {
 	Protocol string `json:"protocol"`
 	Port     int    `json:"port"`
 }
 
+// ServiceLogEvent is one event from a service log or control stream.
 type ServiceLogEvent struct {
 	Type      string `json:"type"`
 	Data      string `json:"data"`
@@ -67,7 +70,7 @@ func (s *ServiceLogStream) Next() (*ServiceLogEvent, error) {
 		if err := json.Unmarshal(line, &event); err != nil {
 			return nil, &sandbox.Error{Op: "decode Sprite service event", Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: s.requestID, Cause: err}
 		}
-		if event.Type == "error" {
+		if event.Type == errorEvent {
 			return nil, &sandbox.Error{Op: "Sprite service event", Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: s.requestID}
 		}
 		return &event, nil
@@ -111,21 +114,23 @@ func (c *Client) ListServices(ctx context.Context, ref sandbox.SandboxRef) (map[
 	var response struct {
 		Data map[string]Service `json:"data"`
 	}
-	if err := c.jsonCall(ctx, ref, http.MethodGet, route{Path: "/services"}, nil, "list Sprite services", &response); err != nil {
+	if err := c.getJSON(ctx, ref, route{Path: "/services"}, "list Sprite services", &response); err != nil {
 		return nil, err
 	}
 	return response.Data, nil
 }
 
+// GetService returns the service definition and runtime status.
 func (c *Client) GetService(ctx context.Context, ref sandbox.SandboxRef, name string) (Service, error) {
 	const op = "get Sprite service"
 	var response struct {
 		Data Service `json:"data"`
 	}
-	err := c.jsonCall(ctx, ref, http.MethodGet, serviceRoute(name, op), nil, op, &response)
+	err := c.getJSON(ctx, ref, serviceRoute(name, op), op, &response)
 	return response.Data, err
 }
 
+// CreateService creates or replaces a named service.
 func (c *Client) CreateService(ctx context.Context, ref sandbox.SandboxRef, name string, spec Service) error {
 	const op = "create Sprite service"
 	target := serviceRoute(name, op).Check(validateServiceSpec(spec))
@@ -133,7 +138,8 @@ func (c *Client) CreateService(ctx context.Context, ref sandbox.SandboxRef, name
 	var event struct {
 		Type string `json:"type"`
 	}
-	if err := c.jsonCall(ctx, ref, http.MethodPut, target, spec, op, &event); err != nil {
+	resp, err := c.requestJSON(ctx, http.MethodPut, c.verifyRoute(ctx, ref, target, op), spec, "encode "+op)
+	if err := decodeResponse(resp, err, &event, "decode "+op); err != nil {
 		return err
 	}
 	if event.Type != "sprite" {
@@ -147,7 +153,11 @@ func (c *Client) CreateService(ctx context.Context, ref sandbox.SandboxRef, name
 func (c *Client) DeleteService(ctx context.Context, ref sandbox.SandboxRef, name string) error {
 	const op = "delete Sprite service"
 	target := serviceRoute(name, op)
-	return c.jsonCall(ctx, ref, http.MethodDelete, target, nil, op, nil)
+	resp, err := c.request(ctx, http.MethodDelete, c.verifyRoute(ctx, ref, target, op), "", nil)
+	if err != nil {
+		return err
+	}
+	return drainSpritesResponse(resp, op)
 }
 
 // ServiceLogs opens the service's raw NDJSON log stream.

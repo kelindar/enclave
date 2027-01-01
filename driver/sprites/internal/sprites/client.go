@@ -28,6 +28,7 @@ const (
 	provider       = "sprites"
 	defaultBaseURL = "https://api.sprites.dev"
 	defaultTimeout = 30 * time.Second
+	errorEvent     = "error"
 	apiVersion     = "2026-12-01"
 )
 
@@ -249,9 +250,10 @@ type ProgressEvent struct {
 	Error string `json:"error,omitempty"`
 }
 
+// ListCheckpoints returns the saved filesystem checkpoints for a Sprite.
 func (c *Client) ListCheckpoints(ctx context.Context, ref sandbox.SandboxRef) ([]Checkpoint, error) {
 	var checkpoints []Checkpoint
-	if err := c.jsonCall(ctx, ref, http.MethodGet, route{Path: "/checkpoints"}, nil, "Sprite checkpoints", &checkpoints); err != nil {
+	if err := c.getJSON(ctx, ref, route{Path: "/checkpoints"}, "Sprite checkpoints", &checkpoints); err != nil {
 		return nil, err
 	}
 	return checkpoints, nil
@@ -259,7 +261,9 @@ func (c *Client) ListCheckpoints(ctx context.Context, ref sandbox.SandboxRef) ([
 
 func (c *Client) GetCheckpoint(ctx context.Context, ref sandbox.SandboxRef, id string) (Checkpoint, error) {
 	target := resourceRoute(ref, "/checkpoints/", id, "get Sprite checkpoint")
-	return jsonValue[Checkpoint](ctx, c, ref, http.MethodGet, target, "Sprite checkpoint", nil)
+	var checkpoint Checkpoint
+	err := c.getJSON(ctx, ref, target, "Sprite checkpoint", &checkpoint)
+	return checkpoint, err
 }
 
 func (c *Client) CreateCheckpoint(ctx context.Context, ref sandbox.SandboxRef, comment string) ([]ProgressEvent, error) {
@@ -449,7 +453,7 @@ func readProgress(resp *http.Response) ([]ProgressEvent, error) {
 			return events, &sandbox.Error{Op: "read Sprite progress", Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: responseRequestID(resp), Cause: err}
 		}
 		events = append(events, event)
-		if event.Type == "error" {
+		if event.Type == errorEvent {
 			return events, &sandbox.Error{Op: "complete Sprite checkpoint operation", Kind: sandbox.ErrUnknown, Outcome: sandbox.Unknown, RequestID: responseRequestID(resp), Cause: errors.New(event.Error)}
 		}
 		complete = complete || event.Type == "complete"

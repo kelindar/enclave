@@ -26,6 +26,7 @@ func bridgeFixture(t *testing.T, replies ...conformance.Exchange) *Client {
 }
 
 const standardOutput = "stdout"
+const createDemo = "PUT /v1/sandboxes/demo"
 
 var (
 	capabilitiesReply = conformance.Exchange{Request: "GET /v1/capabilities", Response: `{"version":1}`}
@@ -49,7 +50,7 @@ func TestBridge(t *testing.T) {
 
 func TestIdleTimeout(t *testing.T) {
 	opts := sandbox.CreateOptions{RequestID: demoRef.ID}
-	create := conformance.Exchange{Request: "PUT /v1/sandboxes/demo", JSON: "{}"}
+	create := conformance.Exchange{Request: createDemo, JSON: "{}"}
 	caps := conformance.Exchange{Request: capabilitiesReply.Request, Response: `{"version":1,"operations":["inactivity"]}`}
 	set := conformance.Exchange{Request: "POST /v1/sandboxes/demo/inactivity", JSON: `{"timeout_ms":1200000}`}
 	ctx := t.Context()
@@ -80,7 +81,7 @@ func TestLostCreate(t *testing.T) {
 
 func TestOutboundHeaders(t *testing.T) {
 	caps := conformance.Exchange{Request: "GET /v1/capabilities", Response: `{"version":1,"operations":["outbound_headers"]}`}
-	client := bridgeFixture(t, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo", JSON: `{"headers":{"example.com":{"Authorization":"Bearer token"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{"example.com":{"Authorization":"Bearer replacement"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{}}`})
+	client := bridgeFixture(t, caps, conformance.Exchange{Request: createDemo, JSON: `{"headers":{"example.com":{"Authorization":"Bearer token"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{"example.com":{"Authorization":"Bearer replacement"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{}}`})
 	ref, err := client.CreateWithHeaders(t.Context(), sandbox.CreateOptions{RequestID: "demo"}, map[string]map[string]string{"example.com": {"Authorization": "Bearer token"}})
 	require.NoError(t, err)
 	require.NoError(t, client.UpdateHeaders(t.Context(), ref, map[string]map[string]string{"example.com": {"Authorization": "Bearer replacement"}}))

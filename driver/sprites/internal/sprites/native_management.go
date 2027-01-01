@@ -157,12 +157,20 @@ type NetworkPolicy struct {
 // GetNetworkPolicy returns the current egress policy without waking or
 // mutating the Sprite beyond the identity lookup required by name routing.
 func (c *Client) GetNetworkPolicy(ctx context.Context, ref sandbox.SandboxRef) (NetworkPolicy, error) {
-	return jsonValue[NetworkPolicy](ctx, c, ref, http.MethodGet, route{Path: "/policy/network"}, "get Sprite network policy", nil)
+	var policy NetworkPolicy
+	err := c.getJSON(ctx, ref, route{Path: "/policy/network"}, "get Sprite network policy", &policy)
+	return policy, err
 }
 
 // SetNetworkPolicy replaces the native egress policy.
 func (c *Client) SetNetworkPolicy(ctx context.Context, ref sandbox.SandboxRef, policy NetworkPolicy) error {
-	return c.jsonCall(ctx, ref, http.MethodPost, route{Path: "/policy/network"}, policy, "set Sprite network policy", nil)
+	const op = "set Sprite network policy"
+	target := c.verifyRoute(ctx, ref, route{Path: "/policy/network"}, op)
+	resp, err := c.requestJSON(ctx, http.MethodPost, target, policy, "encode "+op)
+	if err != nil {
+		return err
+	}
+	return drainSpritesResponse(resp, op)
 }
 
 // UpdateNetworkPolicy is an alias matching the official SDK's method name.
@@ -172,12 +180,6 @@ func (c *Client) UpdateNetworkPolicy(ctx context.Context, ref sandbox.SandboxRef
 
 type route = httpwire.Route
 
-func jsonValue[T any](ctx context.Context, c *Client, ref sandbox.SandboxRef, method string, target route, op string, body any) (T, error) {
-	var result T
-	err := c.jsonCall(ctx, ref, method, target, body, op, &result)
-	return result, err
-}
-
 func (c *Client) verifyRoute(ctx context.Context, ref sandbox.SandboxRef, target route, op string) route {
 	if target.Err == nil {
 		_, target.Err = c.lookupRef(ctx, ref, op)
@@ -186,16 +188,9 @@ func (c *Client) verifyRoute(ctx context.Context, ref sandbox.SandboxRef, target
 	return target
 }
 
-func (c *Client) jsonCall(ctx context.Context, ref sandbox.SandboxRef, method string, target route, body any, op string, dst any) error {
-	target = c.verifyRoute(ctx, ref, target, op)
-	resp, err := c.requestJSON(ctx, method, target, body, "encode "+op)
-	if err != nil {
-		return err
-	}
-	if dst != nil {
-		return decodeResponse(resp, nil, dst, "decode "+op)
-	}
-	return drainSpritesResponse(resp, op)
+func (c *Client) getJSON(ctx context.Context, ref sandbox.SandboxRef, target route, op string, dst any) error {
+	resp, err := c.request(ctx, http.MethodGet, c.verifyRoute(ctx, ref, target, op), "", nil)
+	return decodeResponse(resp, err, dst, "decode "+op)
 }
 
 func drainSpritesResponse(resp *http.Response, op string) error {

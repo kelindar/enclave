@@ -60,7 +60,7 @@ func TestServiceLogs(t *testing.T) {
 		count            int
 	}{
 		"blank lines":     {log: " \n" + `{"data":"ready"}`, count: 1},
-		"provider error":  {log: `{"type":"error"}`, want: sandbox.ErrUnknown},
+		"provider error":  {log: errorFrame, want: sandbox.ErrUnknown},
 		"bad json":        {log: "{", want: sandbox.ErrUnknown},
 		"read failure":    {reader: iotest.ErrReader(io.ErrUnexpectedEOF), want: sandbox.ErrUnknown},
 		"handler failure": {log: `{"data":"ready"}`, handlerErr: io.ErrClosedPipe, want: io.ErrClosedPipe, count: 1},
@@ -101,7 +101,7 @@ func TestServiceGuards(t *testing.T) {
 		})
 	}
 	assert.NoError(t, validateServiceSpec(Service{Process: process}))
-	c := verifiedRoutes(t, conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/services/web", Response: `{"type":"error"}`})
+	c := verifiedRoutes(t, conformance.Exchange{Request: "PUT /v1/sprites/sprite-1/services/web", Response: errorFrame})
 	assert.ErrorIs(t, c.CreateService(t.Context(), testRef(), "web", Service{Process: process}), sandbox.ErrUnknown)
 	_, err := spriteRoutes(t).ServiceLogs(t.Context(), testRef(), "..")
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)

@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const errorFrame = `{"type":"error"}`
+
 type fixtureDialer struct {
 	url     string
 	headers http.Header
@@ -248,7 +250,7 @@ func TestControlFrames(t *testing.T) {
 		"terminal":         {frame: `{"type":"session_info","tty":true}`, want: sandbox.ErrUnknown},
 		"missing identity": {frame: `{"type":"session_info"}`},
 		"identity":         {frame: `{"type":"session_info","session_id":"42"}`, session: "42"},
-		"rejected":         {frame: `{"type":"error"}`, want: sandbox.ErrUnknown},
+		"rejected":         {frame: errorFrame, want: sandbox.ErrUnknown},
 		"long":             {frame: strings.Repeat("a", 16385), want: sandbox.ErrUnknown},
 		"bad JSON":         {frame: "{", want: sandbox.ErrUnknown},
 	} {
@@ -283,7 +285,7 @@ func TestBinaryFrames(t *testing.T) {
 }
 
 func TestTerminalErrors(t *testing.T) {
-	for name, body := range map[string]string{"lost connection": "", "missing code": `{"type":"exit"}`, "rejected": `{"type":"error"}`} {
+	for name, body := range map[string]string{"lost connection": "", "missing code": `{"type":"exit"}`, "rejected": errorFrame} {
 		t.Run(name, func(t *testing.T) {
 			c := socketFixture(t, func(conn *websocket.Conn, _ *http.Request) {
 				assert.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("metadata")))
