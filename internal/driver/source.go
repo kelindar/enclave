@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"log/slog"
+	"time"
 )
 
 // Driver is the contract common to every supported adapter. Reattachment,
@@ -42,10 +44,25 @@ func Bind(s Source) (Binding, error) {
 }
 
 func Create(ctx context.Context, s Source, name string) (SandboxRef, error) {
+	return CreateWithIdleTimeout(ctx, s, name, 0)
+}
+
+type idleCreator interface {
+	CreateWithIdleTimeout(context.Context, CreateOptions, time.Duration) (SandboxRef, error)
+}
+
+// CreateWithIdleTimeout uses native idle control where available and warns on fallback.
+func CreateWithIdleTimeout(ctx context.Context, s Source, name string, timeout time.Duration) (SandboxRef, error) {
 	if name == "" {
 		var id [12]byte
 		rand.Read(id[:])
 		name = "enclave-" + hex.EncodeToString(id[:])
+	}
+	if timeout > 0 {
+		if p, ok := s.provider.(idleCreator); ok {
+			return p.CreateWithIdleTimeout(ctx, CreateOptions{RequestID: name}, timeout)
+		}
+		slog.WarnContext(ctx, "sandbox idle timeout unsupported, keeping provider defaults", "timeout", timeout)
 	}
 	if s.create != nil {
 		return s.create(ctx, name)

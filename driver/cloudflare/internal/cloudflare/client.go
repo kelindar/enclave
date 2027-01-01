@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 	sandbox "github.com/kelindar/enclave/internal/driver"
@@ -74,23 +76,41 @@ func (c *Client) UpdateHeaders(ctx context.Context, ref sandbox.SandboxRef, head
 
 // CreateWithHeaders creates the sandbox with an optional outbound header policy.
 func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
+	return c.create(ctx, opts, headers, 0)
+}
+
+// CreateWithIdleTimeout applies the timeout after creation when the bridge supports it.
+func (c *Client) CreateWithIdleTimeout(ctx context.Context, opts sandbox.CreateOptions, timeout time.Duration) (sandbox.SandboxRef, error) {
+	return c.create(ctx, opts, nil, timeout)
+}
+
+func (c *Client) create(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string, timeout time.Duration) (sandbox.SandboxRef, error) {
 	ref := sandbox.SandboxRef{Provider: provider, ID: opts.RequestID}
-	target := (route{}).RejectIf(!httpwire.ValidSegment(ref.ID), "create Cloudflare sandbox", "")
-	operation := ""
-	if len(headers) != 0 {
-		operation = "outbound_headers"
-	}
-	target = c.requireRoute(ctx, sandboxRouteAfter(ref, target.Err), operation)
+	target := sandboxRoute(ref).RejectIf(timeout != 0 && !validTimeout(timeout), "set Cloudflare inactivity timeout", "")
 	if target.Err != nil {
 		return sandbox.SandboxRef{}, target.Err
 	}
-	err := c.json(ctx, http.MethodPut, target, struct {
+	caps, err := c.Capabilities(ctx)
+	if err != nil {
+		return sandbox.SandboxRef{}, err
+	}
+	if len(headers) != 0 && !slices.Contains(caps.Operations, "outbound_headers") {
+		return sandbox.SandboxRef{}, sandbox.Unsupported("outbound_headers")
+	}
+	err = c.json(ctx, http.MethodPut, target, struct {
 		Headers map[string]map[string]string `json:"headers,omitempty"`
 	}{headers}, nil)
 	if err != nil && !errors.Is(err, sandbox.ErrUnknown) {
 		return sandbox.SandboxRef{}, err
 	}
-	return ref, err
+	if err != nil || timeout == 0 {
+		return ref, err
+	}
+	if !slices.Contains(caps.Operations, "inactivity") {
+		slog.WarnContext(ctx, "sandbox idle timeout unsupported, keeping provider defaults", "provider", provider, "timeout", timeout)
+		return ref, nil
+	}
+	return ref, c.setInactivity(ctx, target.Append("/inactivity"), timeout)
 }
 
 type route = httpwire.Route

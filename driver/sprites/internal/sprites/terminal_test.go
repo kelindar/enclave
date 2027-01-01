@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const errorFrame = `{"type":"error"}`
+
 type fixtureDialer struct {
 	url     string
 	headers http.Header
@@ -76,6 +78,7 @@ func socketFixture(t *testing.T, serve func(*websocket.Conn, *http.Request)) *Cl
 
 func TestTerminalFrames(t *testing.T) {
 	client := socketFixture(t, func(conn *websocket.Conn, r *http.Request) {
+		assert.Equal(t, "2026-12-01", r.Header.Get("Sprites-Api-Version"))
 		assert.Equal(t, "/v1/sprites/sprite-1/exec", r.URL.Path)
 		assert.Equal(t, "true", r.URL.Query().Get("tty"))
 		var resize struct {
@@ -247,7 +250,7 @@ func TestControlFrames(t *testing.T) {
 		"terminal":         {frame: `{"type":"session_info","tty":true}`, want: sandbox.ErrUnknown},
 		"missing identity": {frame: `{"type":"session_info"}`},
 		"identity":         {frame: `{"type":"session_info","session_id":"42"}`, session: "42"},
-		"rejected":         {frame: `{"type":"error"}`, want: sandbox.ErrUnknown},
+		"rejected":         {frame: errorFrame, want: sandbox.ErrUnknown},
 		"long":             {frame: strings.Repeat("a", 16385), want: sandbox.ErrUnknown},
 		"bad JSON":         {frame: "{", want: sandbox.ErrUnknown},
 	} {
@@ -282,7 +285,7 @@ func TestBinaryFrames(t *testing.T) {
 }
 
 func TestTerminalErrors(t *testing.T) {
-	for name, body := range map[string]string{"lost connection": "", "missing code": `{"type":"exit"}`, "rejected": `{"type":"error"}`} {
+	for name, body := range map[string]string{"lost connection": "", "missing code": `{"type":"exit"}`, "rejected": errorFrame} {
 		t.Run(name, func(t *testing.T) {
 			c := socketFixture(t, func(conn *websocket.Conn, _ *http.Request) {
 				assert.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("metadata")))
@@ -417,6 +420,6 @@ func TestHandshake(t *testing.T) {
 	}
 	_, err := c.Exec(t.Context(), testRef(), cmd)
 	assert.ErrorIs(t, err, sandbox.ErrAuth)
-	_, err = c.ExecHTTPStream(t.Context(), testRef(), sandbox.Command{}, nil, nil)
+	_, err = c.ExecStream(t.Context(), testRef(), sandbox.Command{}, nil, nil)
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }

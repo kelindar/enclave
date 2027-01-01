@@ -705,6 +705,7 @@ func TestCancellationTarget(t *testing.T) {
 	c.release(first, "", nil)
 	ref.SessionID = nativeSession
 	require.NoError(t, c.reserve(next, ref))
+	assert.ErrorIs(t, c.CancelAndWait(t.Context(), SessionRef{Sandbox: fixtureRef, SessionID: "other"}), sandbox.ErrUnsupported)
 	other := ref
 	other.Sandbox.ID = "different"
 	assert.ErrorIs(t, c.CancelAndWait(t.Context(), other), sandbox.ErrUnsupported)

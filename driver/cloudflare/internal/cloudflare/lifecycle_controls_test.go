@@ -58,7 +58,7 @@ func TestRejectedCreate(t *testing.T) {
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 	for status, kind := range map[int]error{422: sandbox.ErrInvalid, 501: sandbox.ErrUnsupported, 503: sandbox.ErrUnknown} {
 		t.Run(kind.Error(), func(t *testing.T) {
-			c := bridgeFixture(t, capabilitiesReply, conformance.Exchange{Request: "PUT /v1/sandboxes/demo", Status: status})
+			c := bridgeFixture(t, capabilitiesReply, conformance.Exchange{Request: createDemo, Status: status})
 			ref, err := c.Create(t.Context(), sandbox.CreateOptions{RequestID: demoRef.ID})
 			assert.ErrorIs(t, err, kind)
 			assert.Equal(t, status == 503, ref.ID == demoRef.ID)

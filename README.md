@@ -84,7 +84,7 @@ errors, use a named return `(err error)` and
 
 | Provider | Constructor | Documentation |
 |---|---|---|
-| [<img src=".github/sprites.svg" width="24" alt=""> Sprites](https://sprites.dev/) | `sprites.New(token)` | [Sprites docs](https://docs.sprites.dev/) |
+| [<img src=".github/sprites.svg" width="24" alt=""> Sprites 2](https://sprites.dev/) | `sprites.New(token)` | [Sprites 2 docs](https://docs.fly.io/sprites) |
 | [<img src=".github/upstash.svg" width="24" alt=""> Upstash Box](https://upstash.com/box) | `upstash.New(key)` | [Box docs](https://upstash.com/docs/box) |
 | [<img src=".github/munito.svg" width="88" alt="Munito">](https://munito.ai/) | `munito.New(key)` | [Munito docs](https://docs.munito.ai/) |
 | [<img src=".github/cloudflare.png" width="24" alt=""> Cloudflare](https://sandbox.cloudflare.com/) | `cloudflare.New(endpoint, token)` | [Bridge setup](driver/cloudflare/README.md) · [SDK docs](https://developers.cloudflare.com/sandbox/) |
@@ -153,6 +153,33 @@ close or `enclave.WithDeleteOnClose(false)` to keep the workspace. Use
 `box.Delete(ctx)` for explicit deletion after all users finish. This disables
 automatic deletion even if the request fails. Repeated calls to `Close`
 return the same result.
+
+### Sandbox idle timeout
+
+Set the provider's idle timeout when creating a workspace.
+
+```go
+box, err := enclave.Create(ctx, provider,
+    enclave.WithName(name),
+    enclave.WithSandboxIdleTimeout(20*time.Minute),
+)
+```
+
+Omit the option or pass zero to keep the provider default. The provider
+decides what counts as activity. Sleep can leave storage and costs in place.
+Use `Delete` for permanent cleanup. The agent's `Settings.IdleTimeout`
+controls worker reuse independently.
+
+| Provider | Behavior |
+|---|---|
+| Sprites 2 | Suspends or warm-stops after 10 seconds to 24 hours, in whole milliseconds. |
+| Cloudflare | Stops the container after 1 millisecond to 6 hours, in whole milliseconds, if the bridge advertises `inactivity`. |
+| Upstash and Munito | Keep their defaults. Upstash controls auto-pause by plan. Munito's runtime limit also counts active time. |
+
+For an unsupported setting, Enclave logs one warning and continues with
+provider defaults. Invalid durations and request failures return errors.
+If configuration fails after creation, retain the returned reference for
+recovery. `Open` rejects a nonzero timeout and leaves the workspace unchanged.
 
 ### Recovery
 

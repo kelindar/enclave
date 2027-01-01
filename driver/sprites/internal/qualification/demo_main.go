@@ -58,7 +58,7 @@ func walkthrough(ctx context.Context, client *sprites.Client, saved sandbox.Sand
 	if _, err := client.CreateCheckpoint(ctx, saved, comment); err != nil {
 		return fmt.Errorf("create checkpoint: %w", err)
 	}
-	checkpoints, err := client.ListCheckpoints(ctx, saved, sprites.CheckpointListOptions{})
+	checkpoints, err := client.ListCheckpoints(ctx, saved)
 	if err != nil {
 		return fmt.Errorf("list checkpoints: %w", err)
 	}

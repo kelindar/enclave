@@ -40,8 +40,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/superfly/client-signals/go v0.5.0 h1:BHsCmQomDIliEehaWPqtJ9QHY41BO+yAMPs5g+ydqkY=
 github.com/superfly/client-signals/go v0.5.0/go.mod h1:FTpkC1/boj2Lez8w98k9Zs9ihtvz8a1VeGXDtaq7asY=
-github.com/superfly/sprites-go v0.2.3 h1:71guhLJgBkN1MOaVD585S9cA7Ufyg067Ndem2VbhmH4=
-github.com/superfly/sprites-go v0.2.3/go.mod h1:M/MmMiErUKAtkaT71xT8TeXk099ZSiewerNLVxA41FQ=
+github.com/superfly/sprites-go v0.3.5 h1:ZN3qgPNR5nRdjtsJjuTSNzbKLWgaGg8J6KvTy2p+wy4=
+github.com/superfly/sprites-go v0.3.5/go.mod h1:M/MmMiErUKAtkaT71xT8TeXk099ZSiewerNLVxA41FQ=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=
 github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=

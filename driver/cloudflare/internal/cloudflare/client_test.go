@@ -26,6 +26,7 @@ func bridgeFixture(t *testing.T, replies ...conformance.Exchange) *Client {
 }
 
 const standardOutput = "stdout"
+const createDemo = "PUT /v1/sandboxes/demo"
 
 var (
 	capabilitiesReply = conformance.Exchange{Request: "GET /v1/capabilities", Response: `{"version":1}`}
@@ -47,6 +48,28 @@ func TestBridge(t *testing.T) {
 	assert.Equal(t, []byte{0, 0xff}, result.Stdout)
 }
 
+func TestIdleTimeout(t *testing.T) {
+	opts := sandbox.CreateOptions{RequestID: demoRef.ID}
+	create := conformance.Exchange{Request: createDemo, JSON: "{}"}
+	caps := conformance.Exchange{Request: capabilitiesReply.Request, Response: `{"version":1,"operations":["inactivity"]}`}
+	set := conformance.Exchange{Request: "POST /v1/sandboxes/demo/inactivity", JSON: `{"timeout_ms":1200000}`}
+	ctx := t.Context()
+	ref, err := bridgeFixture(t, caps, create, set).CreateWithIdleTimeout(ctx, opts, 20*time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, demoRef, ref)
+
+	set.Status = http.StatusServiceUnavailable
+	ref, err = bridgeFixture(t, caps, create, set).CreateWithIdleTimeout(ctx, opts, 20*time.Minute)
+	assert.ErrorIs(t, err, sandbox.ErrUnknown)
+	assert.Equal(t, demoRef, ref)
+
+	ref, err = bridgeFixture(t, capabilitiesReply, create).CreateWithIdleTimeout(ctx, opts, time.Minute)
+	assert.NoError(t, err)
+	assert.Equal(t, demoRef, ref)
+	_, err = bridgeFixture(t).CreateWithIdleTimeout(ctx, opts, time.Nanosecond)
+	assert.ErrorIs(t, err, sandbox.ErrInvalid)
+}
+
 func TestLostCreate(t *testing.T) {
 	client := bridgeFixture(t, capabilitiesReply,
 		conformance.Exchange{Request: "PUT /v1/sandboxes/recoverable", Err: io.ErrUnexpectedEOF},
@@ -58,7 +81,7 @@ func TestLostCreate(t *testing.T) {
 
 func TestOutboundHeaders(t *testing.T) {
 	caps := conformance.Exchange{Request: "GET /v1/capabilities", Response: `{"version":1,"operations":["outbound_headers"]}`}
-	client := bridgeFixture(t, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo", JSON: `{"headers":{"example.com":{"Authorization":"Bearer token"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{"example.com":{"Authorization":"Bearer replacement"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{}}`})
+	client := bridgeFixture(t, caps, conformance.Exchange{Request: createDemo, JSON: `{"headers":{"example.com":{"Authorization":"Bearer token"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{"example.com":{"Authorization":"Bearer replacement"}}}`}, caps, conformance.Exchange{Request: "PUT /v1/sandboxes/demo/headers", JSON: `{"headers":{}}`})
 	ref, err := client.CreateWithHeaders(t.Context(), sandbox.CreateOptions{RequestID: "demo"}, map[string]map[string]string{"example.com": {"Authorization": "Bearer token"}})
 	require.NoError(t, err)
 	require.NoError(t, client.UpdateHeaders(t.Context(), ref, map[string]map[string]string{"example.com": {"Authorization": "Bearer replacement"}}))
@@ -66,6 +89,7 @@ func TestOutboundHeaders(t *testing.T) {
 	client = bridgeFixture(t, capabilitiesReply)
 	_, err = client.CreateWithHeaders(t.Context(), sandbox.CreateOptions{RequestID: "demo"}, map[string]map[string]string{"example.com": {"Authorization": "Bearer token"}})
 	require.ErrorIs(t, err, sandbox.ErrUnsupported)
+	assert.ErrorIs(t, bridgeFixture(t, capabilitiesReply).UpdateHeaders(t.Context(), ref, nil), sandbox.ErrUnsupported)
 }
 
 type failedWriter struct{ err error }

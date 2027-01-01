@@ -118,7 +118,7 @@ func (c *Client) dialExec(ctx context.Context, ref sandbox.SandboxRef, target ro
 		return nil, target.Err
 	}
 	endpoint := httpwire.WebSocketURL(c.endpoint) + target.Path
-	req, err := httpwire.Request(ctx, http.MethodGet, endpoint, op, nil, httpwire.RequestHeaders{BearerToken: c.token, Authenticate: c.auth})
+	req, err := httpwire.Request(ctx, http.MethodGet, endpoint, op, nil, httpwire.RequestHeaders{Values: versionHeaders(), BearerToken: c.token, Authenticate: c.auth})
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +277,7 @@ func (t *terminal) handleText(data []byte) (*int, error) {
 			return nil, execStreamError(nil)
 		}
 		return message.ExitCode, nil
-	case "error":
+	case errorEvent:
 		return nil, terminalWireError("read Sprite terminal", errors.New(cmp.Or(message.Error, "Sprite terminal failed")))
 	default:
 		return nil, nil
@@ -407,7 +407,7 @@ func readControl(body io.Reader, observe func(string)) (*int, error) {
 			return nil, execStreamError(nil)
 		}
 		return code, nil
-	case "error":
+	case errorEvent:
 		return nil, execStreamError(nil)
 	}
 	return nil, nil
