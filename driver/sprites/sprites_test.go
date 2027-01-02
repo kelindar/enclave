@@ -182,6 +182,7 @@ func TestInvalidCheckpoint(t *testing.T) {
 		"blank":           {enclave.WithTemplate(sprites.Checkpoint(" ", "v1"))},
 		"path":            {enclave.WithTemplate(sprites.Checkpoint("../base", "v1"))},
 		"empty":           {enclave.WithTemplate(sprites.Checkpoint("base", ""))},
+		"whitespace ID":   {enclave.WithTemplate(sprites.Checkpoint("base", "  "))},
 		"encoding":        {enclave.WithTemplate(sprites.Checkpoint("base", "\xff"))},
 		"source encoding": {enclave.WithTemplate(sprites.Checkpoint("\xff", "v1"))},
 		"child encoding":  {fork, enclave.WithName("\xff")},
