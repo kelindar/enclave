@@ -49,24 +49,26 @@ func TestBridge(t *testing.T) {
 }
 
 func TestIdleTimeout(t *testing.T) {
-	opts := sandbox.CreateOptions{RequestID: demoRef.ID}
+	opts := sandbox.CreateOptions{RequestID: demoRef.ID, IdleTimeout: 20 * time.Minute}
 	create := conformance.Exchange{Request: createDemo, JSON: "{}"}
 	caps := conformance.Exchange{Request: capabilitiesReply.Request, Response: `{"version":1,"operations":["inactivity"]}`}
 	set := conformance.Exchange{Request: "POST /v1/sandboxes/demo/inactivity", JSON: `{"timeout_ms":1200000}`}
 	ctx := t.Context()
-	ref, err := bridgeFixture(t, caps, create, set).CreateWithIdleTimeout(ctx, opts, 20*time.Minute)
+	ref, err := bridgeFixture(t, caps, create, set).Create(ctx, opts)
 	require.NoError(t, err)
 	assert.Equal(t, demoRef, ref)
 
 	set.Status = http.StatusServiceUnavailable
-	ref, err = bridgeFixture(t, caps, create, set).CreateWithIdleTimeout(ctx, opts, 20*time.Minute)
+	ref, err = bridgeFixture(t, caps, create, set).Create(ctx, opts)
 	assert.ErrorIs(t, err, sandbox.ErrUnknown)
 	assert.Equal(t, demoRef, ref)
 
-	ref, err = bridgeFixture(t, capabilitiesReply, create).CreateWithIdleTimeout(ctx, opts, time.Minute)
+	opts.IdleTimeout = time.Minute
+	ref, err = bridgeFixture(t, capabilitiesReply, create).Create(ctx, opts)
 	assert.NoError(t, err)
 	assert.Equal(t, demoRef, ref)
-	_, err = bridgeFixture(t).CreateWithIdleTimeout(ctx, opts, time.Nanosecond)
+	opts.IdleTimeout = time.Nanosecond
+	_, err = bridgeFixture(t).Create(ctx, opts)
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }
 

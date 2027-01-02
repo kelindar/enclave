@@ -13,9 +13,7 @@ import (
 // Option configures New. HTTP options do not affect WebSocket connections.
 type Option func(*options)
 
-type options struct {
-	native.Config
-}
+type options = native.Config
 
 // WithHTTPClient supplies the HTTP client for API requests.
 func WithHTTPClient(client *http.Client) Option {
@@ -27,17 +25,31 @@ func WithEndpoint(url string) Option {
 	return func(o *options) { o.Endpoint = url }
 }
 
+const provider = "sprites"
+
+// Checkpoint selects a persistent fork for one enclave.Create call with enclave.WithTemplate.
+// The child inherits the source's idle timeout.
+func Checkpoint(sourceName, checkpointID string) enclave.Template {
+	return driver.NewTemplate(provider, sourceName, checkpointID)
+}
+
 // New configures a Sprites provider.
 func New(token string, opts ...Option) enclave.Provider {
-	o := options{Config: native.Config{Token: token}}
-	for _, apply := range opts {
-		if apply == nil {
-			return driver.Configure(nil, driver.Invalid("nil sprites option"), nil)
-		}
-		apply(&o)
+	return driver.New(provider, options{Token: token}, opts, native.New)
+}
+
+// ResolveName looks up a fresh, never-reused name after an uncertain Create.
+// Use the original account and save the verified reference before reopening.
+func ResolveName(ctx context.Context, p enclave.Provider, name string) (enclave.Ref, error) {
+	binding, err := driver.Bind(p)
+	if err != nil {
+		return enclave.Ref{}, err
 	}
-	p, err := native.New(o.Config)
-	return driver.Configure(p, err, nil)
+	client, ok := driver.ProviderOf(binding).(*native.Client)
+	if !ok {
+		return enclave.Ref{}, driver.Unsupported("resolve Sprite name")
+	}
+	return client.ResolveName(ctx, name)
 }
 
 // AllowDomains replaces a Sprite's network policy with the specified allow rules.

@@ -19,7 +19,7 @@ func (offline) OpenProcess(context.Context, sandbox.SandboxRef, sandbox.Command)
 }
 func TestPrompt(t *testing.T) {
 	const prompt = "prompt"
-	p := sandbox.Configure(offline{}, nil, nil)
+	p := sandbox.Configure(offline{}, nil)
 	for _, tc := range []struct {
 		args []string
 		want string

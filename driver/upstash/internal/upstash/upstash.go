@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	sandbox "github.com/kelindar/enclave/internal/driver"
@@ -27,7 +28,15 @@ const (
 	workspaceRoot       = "/workspace/home"
 )
 
+// Defaults holds the settings shared by all Create calls on a client.
+type Defaults struct {
+	Runtime, Snapshot string
+	NetworkPolicy     *NetworkPolicy
+	AttachHeaders     map[string]map[string]string
+}
+
 type Config struct {
+	Defaults
 	APIKey          string
 	BaseURL         string
 	HTTPClient      *http.Client
@@ -38,6 +47,7 @@ type Config struct {
 	MaxFileBytes  int64
 }
 type Client struct {
+	defaults      Defaults
 	apiKey        string
 	baseURL       string
 	httpClient    *http.Client
@@ -56,6 +66,7 @@ func New(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
+		defaults:      cfg.Defaults,
 		apiKey:        cfg.APIKey,
 		baseURL:       endpoint,
 		httpClient:    new(httpwire.Client(cfg.HTTPClient, 0)),
@@ -79,11 +90,6 @@ type CreateOptions struct {
 	AttachHeaders map[string]map[string]string `json:"attach_headers,omitempty"`
 }
 
-func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-	return c.CreateWithOptions(ctx, CreateOptions{RequestID: opts.RequestID, AttachHeaders: headers})
-}
-
-type RestoreOptions = CreateOptions
 type NetworkPolicy struct {
 	Mode           string
 	AllowedDomains []string
@@ -92,17 +98,37 @@ type NetworkPolicy struct {
 }
 
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
-	return c.CreateWithOptions(ctx, CreateOptions{RequestID: opts.RequestID})
+	return c.CreateWithHeaders(ctx, opts, c.defaults.AttachHeaders)
 }
+
+// CreateWithHeaders overrides the configured headers for one box.
+func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
+	opts.WarnIdleTimeout(ctx)
+	_, id, err := opts.Select(Provider, sandbox.Template{})
+	if err != nil {
+		return sandbox.SandboxRef{}, err
+	}
+	req := CreateOptions{
+		Name: opts.RequestID, Runtime: c.defaults.Runtime,
+		NetworkPolicy: c.defaults.NetworkPolicy, AttachHeaders: headers,
+	}
+	if snapshot := cmp.Or(id, c.defaults.Snapshot); snapshot != "" {
+		return c.CreateFromSnapshot(ctx, snapshot, req)
+	}
+	return c.CreateWithOptions(ctx, req)
+}
+
 func (c *Client) CreateWithOptions(ctx context.Context, opts CreateOptions) (sandbox.SandboxRef, error) {
 	const op = "create upstash box"
 	target := route{Path: "/v2/box"}.Check(validatePolicy(opts.NetworkPolicy)).Check(unsupportedIf(opts.RequestID != "", op))
 	return c.createBox(ctx, target, opts, op, op)
 }
-func (c *Client) CreateFromSnapshot(ctx context.Context, snapshotID string, opts RestoreOptions) (sandbox.SandboxRef, error) {
+
+// CreateFromSnapshot restores a new box from an existing snapshot.
+func (c *Client) CreateFromSnapshot(ctx context.Context, snapshotID string, opts CreateOptions) (sandbox.SandboxRef, error) {
 	const op = "restore upstash snapshot"
 	target := route{Path: "/v2/box/from-snapshot"}.Check(validatePolicy(opts.NetworkPolicy)).
-		RejectIf(strings.TrimSpace(snapshotID) == "" || strings.ContainsRune(snapshotID, 0), op, "").
+		RejectIf(strings.TrimSpace(snapshotID) == "" || strings.ContainsRune(snapshotID, 0) || !utf8.ValidString(snapshotID), op, "").
 		Check(unsupportedIf(opts.RequestID != "", op))
 	body := struct {
 		CreateOptions

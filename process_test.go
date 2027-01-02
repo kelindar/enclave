@@ -77,7 +77,7 @@ func (p interactive) AttachTerminal(context.Context, driver.CommandRef) (driver.
 func TestProcessAccess(t *testing.T) {
 	ctx := t.Context()
 	p := interactive{&boxProvider{ref: Ref{ID: "sandbox"}}, new(fakePTY)}
-	box, err := Create(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil))
 	require.NoError(t, err)
 	for name, tc := range map[string]struct {
 		open func() (*Process, error)
@@ -106,7 +106,7 @@ func TestProcessAccess(t *testing.T) {
 
 func TestProcessLimits(t *testing.T) {
 	ctx := t.Context()
-	box, err := Create(ctx, driver.Configure(&boxProvider{}, nil, nil))
+	box, err := Create(ctx, driver.Configure(&boxProvider{}, nil))
 	require.NoError(t, err)
 	for _, cmd := range []Command{{Stdout: io.Discard}, {Stderr: io.Discard}} {
 		_, err = box.Start(ctx, cmd)

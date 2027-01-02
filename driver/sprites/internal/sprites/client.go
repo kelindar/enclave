@@ -118,13 +118,17 @@ var _ sandbox.Streamer = (*Client)(nil)
 // Create uses RequestID as the Sprite name. Persist a fresh name before each
 // creation so ResolveName can reconcile an ambiguous response.
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
-	return c.CreateWithIdleTimeout(ctx, opts, 0)
-}
-
-// CreateWithIdleTimeout creates a Sprite with an optional idle timeout. A zero
-// timeout keeps the provider default; non-zero values must be whole
-// milliseconds between ten seconds and twenty-four hours.
-func (c *Client) CreateWithIdleTimeout(ctx context.Context, opts sandbox.CreateOptions, timeout time.Duration) (sandbox.SandboxRef, error) {
+	if opts.Template != (sandbox.Template{}) {
+		source, id, err := opts.Select(provider, sandbox.Template{})
+		if err != nil {
+			return sandbox.SandboxRef{}, err
+		}
+		if opts.IdleTimeout != 0 {
+			return sandbox.SandboxRef{}, sandbox.Unsupported("override template idle timeout")
+		}
+		return c.Fork(ctx, source, id, opts.RequestID)
+	}
+	timeout := opts.IdleTimeout
 	name := strings.TrimSpace(opts.RequestID)
 	if !validName(name) || !validIdleTimeout(timeout) {
 		return sandbox.SandboxRef{}, httpwire.Invalid("create Sprite")
@@ -392,6 +396,12 @@ func versionHeaders() http.Header {
 	return http.Header{"Sprites-Api-Version": []string{apiVersion}}
 }
 
+type providerError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
+
 func responseError(op string, resp *http.Response, mutation bool) error {
 	var payload struct {
 		Error     json.RawMessage `json:"error"`
@@ -403,10 +413,7 @@ func responseError(op string, resp *http.Response, mutation bool) error {
 	_ = json.Unmarshal(body, &payload)
 	status := strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
 	failure := &sandbox.Error{Op: op + " (HTTP " + status + ")", Kind: httpwire.StatusKind(resp.StatusCode, sandbox.ErrTemporary), Outcome: sandbox.Rejected, RequestID: responseRequestID(resp)}
-	var nested struct {
-		Message   string `json:"message"`
-		RequestID string `json:"request_id"`
-	}
+	var nested providerError
 	_ = json.Unmarshal(payload.Error, &nested)
 	failure.RequestID = cmp.Or(failure.RequestID, payload.RequestID, nested.RequestID)
 	if mutation && resp.StatusCode >= 500 {

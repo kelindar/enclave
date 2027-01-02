@@ -1,11 +1,11 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
-	"time"
 )
 
 // Driver is the contract common to every supported adapter. Reattachment,
@@ -16,15 +16,53 @@ type Driver interface {
 	ProcessOpener
 }
 
-// Source encapsulates an adapter and its creation policy.
+// WarnIdleTimeout preserves the fallback for drivers without idle control.
+func (o CreateOptions) WarnIdleTimeout(ctx context.Context) {
+	if o.IdleTimeout > 0 {
+		slog.WarnContext(ctx, "sandbox idle timeout unsupported, keeping provider defaults", "timeout", o.IdleTimeout)
+	}
+}
+
+// Source encapsulates a configured adapter or its initialization error.
 type Source struct {
 	provider Driver
 	err      error
-	create   func(context.Context, string) (SandboxRef, error)
 }
 
-func Configure(p Driver, err error, create func(context.Context, string) (SandboxRef, error)) Source {
-	return Source{p, err, create}
+// New applies the driver options before constructing a client.
+func New[T any, O ~func(*T), D Driver](name string, cfg T, opts []O, connect func(T) (D, error)) Source {
+	for _, apply := range opts {
+		if apply == nil {
+			return Source{err: Invalid("nil " + name + " option")}
+		}
+		apply(&cfg)
+	}
+	return Configure(connect(cfg))
+}
+
+// Configure records the result of constructing a driver.
+func Configure(p Driver, err error) Source {
+	return Source{provider: p, err: err}
+}
+
+// Template is an opaque, provider-specific source. Only checkpoints need a source name.
+type Template struct{ provider, source, id string }
+
+// NewTemplate binds a selection to the driver that can interpret it.
+func NewTemplate(provider, source, id string) Template {
+	return Template{provider, source, id}
+}
+
+// Select distinguishes an omitted template from an explicit empty ID.
+func (o CreateOptions) Select(provider string, fallback Template) (source, id string, err error) {
+	t := cmp.Or(o.Template, fallback)
+	if t == (Template{}) {
+		return "", "", nil
+	}
+	if t.provider != provider || t.id == "" {
+		return "", "", Invalid("invalid template for " + provider)
+	}
+	return t.source, t.id, nil
 }
 
 // Binding lets the agent runner use the same adapter without exposing it in the SDK.
@@ -44,28 +82,15 @@ func Bind(s Source) (Binding, error) {
 }
 
 func Create(ctx context.Context, s Source, name string) (SandboxRef, error) {
-	return CreateWithIdleTimeout(ctx, s, name, 0)
+	return Provision(ctx, s, CreateOptions{RequestID: name})
 }
 
-type idleCreator interface {
-	CreateWithIdleTimeout(context.Context, CreateOptions, time.Duration) (SandboxRef, error)
-}
-
-// CreateWithIdleTimeout uses native idle control where available and warns on fallback.
-func CreateWithIdleTimeout(ctx context.Context, s Source, name string, timeout time.Duration) (SandboxRef, error) {
-	if name == "" {
+// Provision supplies a fresh destination before invoking the driver's creation policy.
+func Provision(ctx context.Context, s Source, opts CreateOptions) (SandboxRef, error) {
+	if opts.RequestID == "" {
 		var id [12]byte
 		rand.Read(id[:])
-		name = "enclave-" + hex.EncodeToString(id[:])
+		opts.RequestID = "enclave-" + hex.EncodeToString(id[:])
 	}
-	if timeout > 0 {
-		if p, ok := s.provider.(idleCreator); ok {
-			return p.CreateWithIdleTimeout(ctx, CreateOptions{RequestID: name}, timeout)
-		}
-		slog.WarnContext(ctx, "sandbox idle timeout unsupported, keeping provider defaults", "timeout", timeout)
-	}
-	if s.create != nil {
-		return s.create(ctx, name)
-	}
-	return s.provider.Create(ctx, CreateOptions{RequestID: name})
+	return s.provider.Create(ctx, opts)
 }

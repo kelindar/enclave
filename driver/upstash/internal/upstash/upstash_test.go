@@ -50,7 +50,7 @@ func TestPendingCreate(t *testing.T) {
 
 func TestCreateRequestID(t *testing.T) {
 	client := boxRoutes(t)
-	_, err := client.Create(t.Context(), sandbox.CreateOptions{RequestID: "recover-me"})
+	_, err := client.CreateWithOptions(t.Context(), CreateOptions{RequestID: "recover-me"})
 	assert.ErrorIs(t, err, sandbox.ErrUnsupported)
 }
 
@@ -114,7 +114,7 @@ func TestRestorePolicy(t *testing.T) {
 		Request: "POST /v2/box/from-snapshot", JSON: `{"snapshot_id":"snap_1","network_policy":{"mode":"deny-all"}}`,
 		Response: `{"id":"box_2","status":"creating"}`,
 	})
-	got, err := client.CreateFromSnapshot(t.Context(), "snap_1", RestoreOptions{NetworkPolicy: &NetworkPolicy{Mode: "deny-all"}})
+	got, err := client.CreateFromSnapshot(t.Context(), "snap_1", CreateOptions{NetworkPolicy: &NetworkPolicy{Mode: deny}})
 	require.NoError(t, err)
 	assert.Equal(t, "box_2", got.ID)
 }
@@ -332,7 +332,7 @@ func TestSnapshotPoll(t *testing.T) {
 		_, err := c.CreateSnapshot(t.Context(), ref(), invalid)
 		assert.ErrorIs(t, err, sandbox.ErrInvalid)
 		assert.ErrorIs(t, c.DeleteSnapshot(t.Context(), ref(), invalid), sandbox.ErrInvalid)
-		_, err = c.CreateFromSnapshot(t.Context(), invalid, RestoreOptions{})
+		_, err = c.CreateFromSnapshot(t.Context(), invalid, CreateOptions{})
 		assert.ErrorIs(t, err, sandbox.ErrInvalid)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

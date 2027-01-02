@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,7 +125,14 @@ func Send(ctx context.Context, client *http.Client, method string, target Route,
 		return resp, nil
 	}
 	defer resp.Body.Close()
-	return nil, policy.Rejection(req, resp)
+	retry := RetryAfter(resp.Header, time.Now())
+	failure := policy.Rejection(req, resp)
+	if detail, ok := errors.AsType[*sandbox.Error](failure); ok && retry != nil {
+		result := *detail
+		result.RetryAfter = retry
+		return nil, &result
+	}
+	return nil, failure
 }
 
 func JSONContentType(body io.Reader) string {
@@ -194,8 +203,25 @@ func DecodeJSONReply(resp *http.Response, err error, dst any, failure sandbox.Er
 
 func replyFailure(resp *http.Response, cause error, failure sandbox.Error) error {
 	failure.RequestID = cmp.Or(failure.RequestID, resp.Header.Get("X-Request-ID"))
+	failure.RetryAfter = RetryAfter(resp.Header, time.Now())
 	failure.Cause = cause
 	return &failure
+}
+
+// RetryAfter parses the provider's retry hint as a delay or HTTP timestamp.
+// Invalid and overflowing hints are ignored.
+func RetryAfter(headers http.Header, now time.Time) *time.Time {
+	value := strings.TrimSpace(headers.Get("Retry-After"))
+	if value == "" {
+		return nil
+	}
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil && seconds <= uint64(math.MaxInt64/time.Second) {
+		return new(now.Add(time.Duration(seconds) * time.Second))
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return &at
+	}
+	return nil
 }
 
 func ResponseOutcome(method string) sandbox.Outcome {
@@ -296,6 +322,7 @@ func HandshakeError(resp *http.Response, op string, outcome sandbox.Outcome, cau
 			_ = resp.Body.Close()
 		}
 		failure.RequestID = resp.Header.Get("X-Request-ID")
+		failure.RetryAfter = RetryAfter(resp.Header, time.Now())
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			failure.Kind = sandbox.ErrAuth

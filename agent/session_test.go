@@ -22,7 +22,7 @@ func (fixture) Status(context.Context, enclave.Ref) (enclave.Status, error) {
 
 func TestOpen(t *testing.T) {
 	ref := enclave.Ref{Provider: "test", ID: "box"}
-	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil, nil), ref)
+	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil), ref)
 	require.NoError(t, err)
 	s, err := agent.Create(box)
 	require.NoError(t, err)
@@ -55,7 +55,7 @@ func TestOpen(t *testing.T) {
 }
 
 func TestWorkerOptions(t *testing.T) {
-	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil, nil), enclave.Ref{ID: "box"})
+	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil), enclave.Ref{ID: "box"})
 	require.NoError(t, err)
 	configured, err := agent.Create(box, agent.WithModel("custom"), agent.WithSettings(agent.Settings{ModelURL: "https://example.org"}))
 	require.NoError(t, err)
@@ -74,7 +74,7 @@ func TestWorkerOptions(t *testing.T) {
 }
 
 func TestEventHandlers(t *testing.T) {
-	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil, nil), enclave.Ref{ID: "box"})
+	box, err := enclave.Open(t.Context(), driver.Configure(fixture{}, nil), enclave.Ref{ID: "box"})
 	require.NoError(t, err)
 	s, err := agent.Create(box, agent.WithACP("worker"))
 	require.NoError(t, err)

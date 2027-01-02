@@ -31,7 +31,7 @@ func Example_upstash_snapshots() {
 	ctx, c, ref := upstashExample()
 	snapshot := demo.Must(c.CreateSnapshot(ctx, ref, "before-change"))
 	_ = demo.Must(c.ListSnapshots(ctx, ref))
-	restored := demo.Must(c.CreateFromSnapshot(ctx, snapshot.ID, upstash.RestoreOptions{
+	restored := demo.Must(c.CreateFromSnapshot(ctx, snapshot.ID, upstash.CreateOptions{
 		NetworkPolicy: &upstash.NetworkPolicy{Mode: "deny-all"},
 	}))
 	demo.Check(c.Delete(ctx, restored))

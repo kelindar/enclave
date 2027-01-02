@@ -154,6 +154,43 @@ close or `enclave.WithDeleteOnClose(false)` to keep the workspace. Use
 automatic deletion even if the request fails. Repeated calls to `Close`
 return the same result.
 
+### Create from a prepared environment
+
+Select a source for one call with `enclave.WithTemplate`. The same provider can
+create different environments concurrently. Save the account and a fresh,
+never-reused name before calling Create.
+
+```go
+provider := sprites.New(token)
+box, err := enclave.Create(ctx, provider,
+    enclave.WithName(freshName),
+    enclave.WithTemplate(sprites.Checkpoint("base", "v1")),
+)
+if err != nil {
+    return err // Reconcile an uncertain outcome using the saved name.
+}
+defer box.Close()
+ref := box.Ref() // Persist this reference for enclave.Open.
+```
+
+| Source | What the new workspace uses |
+|---|---|
+| `sprites.Checkpoint(sourceName, checkpointID)` | A [persistent fork](https://docs.fly.io/sprites/api/2026-12-01/checkpoints/fork-a-sprite-from-a-checkpoint) of a specific Sprites 2 checkpoint |
+| `upstash.Snapshot(id)` | An Upstash Box snapshot |
+| `munito.Template(name)` | A Munito image template |
+
+A per-call choice overrides `upstash.WithSnapshot` or `munito.WithTemplate`
+for that call only. Omitting it keeps the configured defaults. Cloudflare
+does not support creating a child from a template. Duplicate choices,
+provider mismatches and templates passed to Open fail before dispatch.
+A failed selection never falls back to a blank workspace.
+
+Prepare the Sprite and checkpoint once outside Enclave. Keep credentials
+and conversation data out of the template. The fork gets the checkpoint's
+files and services and the source's current settings, labels and network
+policy. It inherits the idle timeout. A nonzero idle override fails locally.
+Only Create forks. Open, commands and cleanup use the child's identity.
+
 ### Sandbox idle timeout
 
 Set the provider's idle timeout when creating a workspace.
@@ -176,8 +213,8 @@ controls worker reuse independently.
 | Cloudflare | Stops the container after 1 millisecond to 6 hours, in whole milliseconds, if the bridge advertises `inactivity`. |
 | Upstash and Munito | Keep their defaults. Upstash controls auto-pause by plan. Munito's runtime limit also counts active time. |
 
-For an unsupported setting, Enclave logs one warning and continues with
-provider defaults. Invalid durations and request failures return errors.
+Upstash and Munito log one warning and continue with provider defaults.
+Sprites checkpoint forks reject nonzero timeouts before dispatch. Invalid durations and request failures return errors.
 If configuration fails after creation, retain the returned reference for
 recovery. `Open` rejects a nonzero timeout and leaves the workspace unchanged.
 
@@ -191,6 +228,16 @@ partial handle never deletes the workspace.
 Use `errors.As` to inspect `*enclave.Error`. Check `Category()` for the
 failure reason. An `"unknown"` outcome means the operation may have taken
 effect. Reconcile it before retrying, especially for agent prompts.
+
+After an uncertain Sprite creation, use
+`ref, err := sprites.ResolveName(ctx, sprites.New(token), freshName)`
+in the original account. Check the error and save the verified reference
+before calling `enclave.Open`. A lookup miss never creates a workspace.
+A partial handle without an ID cannot delete the child.
+
+For all drivers, the `RetryAfter` field on `*enclave.Error` is an optional timestamp
+derived from the HTTP Retry-After header. A missing or invalid hint leaves
+it nil. A retry time does not make an unknown outcome safe to replay.
 
 ## Commands and Files
 
@@ -348,6 +395,16 @@ export `SPRITES_TOKEN` and run the real worker with a test model in a disposable
 
 ```sh
 ENCLAVE_LIVE=1 go test ./examples/internal/qualification -run '^TestLiveEino$/^Sprites$' -count=1 -v
+```
+
+For the opt-in Sprites fork check, set `SPRITES_TOKEN`,
+`ENCLAVE_SPRITES_CHECKPOINT_SOURCE`, `ENCLAVE_SPRITES_CHECKPOINT_ID` and
+`ENCLAVE_SPRITES_WORKER_ARGV` (a JSON argument array for an installed ACP
+worker). This check provisions two billable children and verifies worker
+startup, isolation, reopening and cleanup.
+
+```sh
+ENCLAVE_LIVE=1 go test ./driver/sprites -run '^TestLiveCheckpoint$' -count=1 -v
 ```
 
 ## Publishing a release

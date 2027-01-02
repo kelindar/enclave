@@ -114,7 +114,7 @@ func TestLiveRestore(t *testing.T) {
 		conformance.Cleanup(t, func(ctx context.Context) error { return client.DeleteSnapshot(ctx, source, snapshot.ID) })
 	}
 	require.NoError(t, err)
-	restored, err := client.CreateFromSnapshot(ctx, snapshot.ID, RestoreOptions{NetworkPolicy: &NetworkPolicy{Mode: "deny-all"}})
+	restored, err := client.CreateFromSnapshot(ctx, snapshot.ID, CreateOptions{NetworkPolicy: &NetworkPolicy{Mode: deny}})
 	conformance.CleanupSandbox(t, client, restored)
 	require.NoError(t, err)
 	require.NotEqual(t, source.ID, restored.ID)
@@ -165,7 +165,7 @@ func TestLiveLostRestore(t *testing.T) {
 	client, err := New(Config{APIKey: os.Getenv("UPSTASH_BOX_API_KEY"), BaseURL: os.Getenv("UPSTASH_BOX_BASE_URL"), HTTPClient: &http.Client{Transport: transport}})
 	require.NoError(t, err)
 	t.Logf("recovery name %s", name)
-	_, err = client.CreateFromSnapshot(ctx, os.Getenv("ENCLAVE_UPSTASH_SNAPSHOT_ID"), RestoreOptions{Name: name, NetworkPolicy: &NetworkPolicy{Mode: "deny-all"}})
+	_, err = client.CreateFromSnapshot(ctx, os.Getenv("ENCLAVE_UPSTASH_SNAPSHOT_ID"), CreateOptions{Name: name, NetworkPolicy: &NetworkPolicy{Mode: deny}})
 	require.ErrorIs(t, err, sandbox.ErrUnknown)
 	require.Equal(t, 1, attempts)
 	require.NotEmpty(t, actual.ID)
