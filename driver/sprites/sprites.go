@@ -13,9 +13,7 @@ import (
 // Option configures New. HTTP options do not affect WebSocket connections.
 type Option func(*options)
 
-type options struct {
-	native.Config
-}
+type options native.Config
 
 // WithHTTPClient supplies the HTTP client for API requests.
 func WithHTTPClient(client *http.Client) Option {
@@ -37,14 +35,11 @@ func Checkpoint(sourceName, checkpointID string) enclave.Template {
 
 // New configures a Sprites provider.
 func New(token string, opts ...Option) enclave.Provider {
-	o := options{Config: native.Config{Token: token}}
-	for _, apply := range opts {
-		if apply == nil {
-			return driver.Configure(nil, driver.Invalid("nil sprites option"), nil)
-		}
-		apply(&o)
-	}
-	p, err := native.New(o.Config)
+	return driver.New(provider, options{Token: token}, opts, options.connect)
+}
+
+func (o options) connect() enclave.Provider {
+	p, err := native.New(native.Config(o))
 	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
 		source, id, err := opts.Select(provider, enclave.Template{})
 		if err != nil {

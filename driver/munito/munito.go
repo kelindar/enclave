@@ -49,13 +49,10 @@ func Template(name string) enclave.Template {
 
 // New configures a Munito provider.
 func New(key string, opts ...Option) enclave.Provider {
-	o := options{Config: native.Config{APIKey: key}}
-	for _, apply := range opts {
-		if apply == nil {
-			return driver.Configure(nil, driver.Invalid("nil munito option"), nil)
-		}
-		apply(&o)
-	}
+	return driver.New(provider, options{Config: native.Config{APIKey: key}}, opts, options.connect)
+}
+
+func (o options) connect() enclave.Provider {
 	p, err := native.New(o.Config)
 	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
 		opts.WarnIdleTimeout(ctx)

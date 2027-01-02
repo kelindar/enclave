@@ -108,7 +108,7 @@ type SandboxRef struct {
 
 func ValidateRef(r SandboxRef, provider string) error {
 	if r.Provider != provider || strings.TrimSpace(r.ID) == "" {
-		return &Error{Op: "validate sandbox reference", Kind: ErrInvalid, Outcome: NotDispatched}
+		return Invalid("validate sandbox reference")
 	}
 	return nil
 }
@@ -128,19 +128,19 @@ type Command struct {
 
 func ValidateCommand(c Command) error {
 	if len(c.Argv) == 0 || c.Argv[0] == "" {
-		return &Error{Op: "validate command", Kind: ErrInvalid, Outcome: NotDispatched}
+		return Invalid("validate command")
 	}
 	for _, arg := range c.Argv {
 		if strings.ContainsRune(arg, 0) {
-			return &Error{Op: "validate argument", Kind: ErrInvalid, Outcome: NotDispatched}
+			return Invalid("validate argument")
 		}
 	}
 	if strings.ContainsRune(c.Dir, 0) {
-		return &Error{Op: "validate working directory", Kind: ErrInvalid, Outcome: NotDispatched}
+		return Invalid("validate working directory")
 	}
 	for key, value := range c.Env {
 		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
-			return &Error{Op: "validate environment", Kind: ErrInvalid, Outcome: NotDispatched}
+			return Invalid("validate environment")
 		}
 	}
 	return nil

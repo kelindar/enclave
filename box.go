@@ -127,14 +127,8 @@ func Open(ctx context.Context, p Provider, ref Ref, opts ...Option) (*Sandbox, e
 	if err != nil {
 		return nil, err
 	}
-	if ref.ID == "" || o.RequestID != "" {
-		return nil, driver.Invalid("open requires a saved reference, not a name")
-	}
-	if o.Template != (Template{}) {
-		return nil, driver.Invalid("template requires Create")
-	}
-	if o.IdleTimeout != 0 {
-		return nil, driver.Invalid("sandbox idle timeout requires Create")
+	if ref.ID == "" || o.CreateOptions != (driver.CreateOptions{}) {
+		return nil, driver.Invalid("open requires a saved reference and no creation options")
 	}
 	conn, err := driver.Bind(p)
 	if err != nil {

@@ -12,9 +12,7 @@ import (
 // Option configures New. HTTP options do not affect WebSocket connections.
 type Option func(*options)
 
-type options struct {
-	native.Config
-}
+type options native.Config
 
 // WithHTTPClient supplies the HTTP client for API requests.
 func WithHTTPClient(client *http.Client) Option {
@@ -23,16 +21,13 @@ func WithHTTPClient(client *http.Client) Option {
 
 // New configures a Cloudflare bridge provider.
 func New(endpoint, token string, opts ...Option) enclave.Provider {
-	o := options{Config: native.Config{Endpoint: endpoint, Authenticate: func(r *http.Request) error {
+	return driver.New("cloudflare", options{Endpoint: endpoint, Authenticate: func(r *http.Request) error {
 		r.Header.Set("Authorization", "Bearer "+token)
 		return nil
-	}}}
-	for _, apply := range opts {
-		if apply == nil {
-			return driver.Configure(nil, driver.Invalid("nil cloudflare option"), nil)
-		}
-		apply(&o)
-	}
-	p, err := native.New(o.Config)
+	}}, opts, options.connect)
+}
+
+func (o options) connect() enclave.Provider {
+	p, err := native.New(native.Config(o))
 	return driver.Configure(p, err, nil)
 }

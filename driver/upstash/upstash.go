@@ -2,6 +2,7 @@
 package upstash
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -16,7 +17,7 @@ type Option func(*options)
 type options struct {
 	native.Config
 	create   native.CreateOptions
-	snapshot enclave.Template
+	snapshot string
 }
 
 // WithHTTPClient supplies the HTTP client for API requests.
@@ -35,14 +36,7 @@ func WithRuntime(runtime string) Option {
 }
 
 // WithSnapshot restores new boxes from the specified snapshot.
-func WithSnapshot(id string) Option {
-	return func(o *options) {
-		o.snapshot = Snapshot(id)
-		if id == "" {
-			o.snapshot = enclave.Template{}
-		}
-	}
-}
+func WithSnapshot(id string) Option { return func(o *options) { o.snapshot = id } }
 
 // WithHeaders injects headers outside the sandbox. Keep the map immutable.
 func WithHeaders(headers map[string]map[string]string) Option {
@@ -65,24 +59,21 @@ func Snapshot(id string) enclave.Template {
 
 // New configures an Upstash Box provider.
 func New(key string, opts ...Option) enclave.Provider {
-	o := options{Config: native.Config{APIKey: key}}
-	for _, apply := range opts {
-		if apply == nil {
-			return driver.Configure(nil, driver.Invalid("nil upstash option"), nil)
-		}
-		apply(&o)
-	}
+	return driver.New(provider, options{Config: native.Config{APIKey: key}}, opts, options.connect)
+}
+
+func (o options) connect() enclave.Provider {
 	p, err := native.New(o.Config)
 	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
 		opts.WarnIdleTimeout(ctx)
-		_, id, err := opts.Select(provider, o.snapshot)
+		_, id, err := opts.Select(provider, enclave.Template{})
 		if err != nil {
 			return enclave.Ref{}, err
 		}
 		req := o.create
 		req.Name = opts.RequestID
-		if id != "" {
-			return p.CreateFromSnapshot(ctx, id, req)
+		if snapshot := cmp.Or(id, o.snapshot); snapshot != "" {
+			return p.CreateFromSnapshot(ctx, snapshot, req)
 		}
 		return p.CreateWithOptions(ctx, req)
 	})

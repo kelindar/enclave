@@ -30,6 +30,17 @@ type Source struct {
 	create   func(context.Context, CreateOptions) (SandboxRef, error)
 }
 
+// New applies the driver options before constructing a client.
+func New[T any, O ~func(*T)](name string, cfg T, opts []O, connect func(T) Source) Source {
+	for _, apply := range opts {
+		if apply == nil {
+			return Source{err: Invalid("nil " + name + " option")}
+		}
+		apply(&cfg)
+	}
+	return connect(cfg)
+}
+
 // Configure binds a driver to its optional per-call creation policy.
 func Configure(p Driver, err error, create func(context.Context, CreateOptions) (SandboxRef, error)) Source {
 	return Source{provider: p, err: err, create: create}

@@ -215,12 +215,8 @@ func RetryAfter(headers http.Header, now time.Time) *time.Time {
 	if value == "" {
 		return nil
 	}
-	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
-		if seconds > uint64(math.MaxInt64)/uint64(time.Second) {
-			return nil
-		}
-		at := now.Add(time.Duration(seconds) * time.Second)
-		return &at
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil && seconds <= uint64(math.MaxInt64/time.Second) {
+		return new(now.Add(time.Duration(seconds) * time.Second))
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		return &at
