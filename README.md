@@ -192,6 +192,10 @@ Use `errors.As` to inspect `*enclave.Error`. Check `Category()` for the
 failure reason. An `"unknown"` outcome means the operation may have taken
 effect. Reconcile it before retrying, especially for agent prompts.
 
+For all drivers, the `RetryAfter` field on `*enclave.Error` is an optional timestamp
+derived from the HTTP Retry-After header. A missing or invalid hint leaves
+it nil. A retry time does not make an unknown outcome safe to replay.
+
 ## Commands and Files
 
 `Run` executes trusted scripts with `sh -c`. It returns stdout and reports

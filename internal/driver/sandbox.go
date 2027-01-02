@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 )
 
 // Provider translates remote operations. Applications own session history and recovery.
@@ -192,11 +193,12 @@ var (
 // Error omits the wrapped cause from its printable form. A provider response
 // or an underlying transport error may contain application data.
 type Error struct {
-	Op        string
-	Kind      error
-	Outcome   Outcome
-	RequestID string
-	Cause     error
+	Op         string
+	Kind       error
+	Outcome    Outcome
+	RequestID  string
+	RetryAfter *time.Time // Earliest suggested retry time, nil if absent or invalid.
+	Cause      error
 }
 
 func (e *Error) Error() string {

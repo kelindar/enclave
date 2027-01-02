@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/assert"
@@ -96,4 +98,66 @@ func TestResponsePolicy(t *testing.T) {
 		err := DecodeJSONReply(resp, nil, new(string), sandbox.Error{Kind: sandbox.ErrInvalid}, JSONReplyOptions{AllowNoContent: tc.allow})
 		require.Equal(t, tc.ok, err == nil)
 	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2027, time.January, 2, 12, 0, 0, 0, time.UTC)
+	date := now.Add(2 * time.Minute)
+	for header, want := range map[string]*time.Time{
+		"3":                              new(now.Add(3 * time.Second)),
+		"0":                              &now,
+		date.Format(http.TimeFormat):     &date,
+		"tomorrow":                       nil,
+		"9223372037":                     nil, // Overflows time.Duration.
+		"999999999999999999999999999999": nil,
+	} {
+		assert.Equal(t, want, RetryAfter(http.Header{"Retry-After": {header}}, now), header)
+	}
+}
+
+func TestRetryHeader(t *testing.T) {
+	original := &sandbox.Error{Kind: sandbox.ErrRateLimit}
+	now := time.Now().UTC()
+	client := &http.Client{Transport: RoundTripper(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"1"}},
+			Body:       http.NoBody,
+		}, nil
+	})}
+	_, err := Send(t.Context(), client, http.MethodPost, Route{Path: "https://example.org"}, nil, RequestHeaders{}, ResponsePolicy{
+		Operation: "request",
+		Rejection: func(*http.Request, *http.Response) error {
+			return original
+		},
+	})
+	var failure *sandbox.Error
+	require.ErrorAs(t, err, &failure)
+	require.NotNil(t, failure.RetryAfter)
+	assert.WithinDuration(t, now.Add(time.Second), *failure.RetryAfter, time.Second)
+	assert.Nil(t, original.RetryAfter)
+	assert.ErrorIs(t, err, sandbox.ErrRateLimit)
+}
+
+func TestRetryHeaderPropagation(t *testing.T) {
+	t.Run("decode", func(t *testing.T) {
+		now := time.Now().UTC()
+		resp := &http.Response{
+			Header: http.Header{"Retry-After": {"2"}},
+			Body:   io.NopCloser(strings.NewReader("{")),
+		}
+		err := DecodeJSONReply(resp, nil, new(string), sandbox.Error{Kind: sandbox.ErrTemporary}, JSONReplyOptions{})
+		var failure *sandbox.Error
+		require.ErrorAs(t, err, &failure)
+		require.NotNil(t, failure.RetryAfter)
+		assert.WithinDuration(t, now.Add(2*time.Second), *failure.RetryAfter, 2*time.Second)
+	})
+
+	t.Run("handshake", func(t *testing.T) {
+		now := time.Now().UTC()
+		resp := &http.Response{Header: http.Header{"Retry-After": {"3"}}, Body: http.NoBody}
+		failure := HandshakeError(resp, "connect", sandbox.NotDispatched, io.ErrClosedPipe)
+		require.NotNil(t, failure.RetryAfter)
+		assert.WithinDuration(t, now.Add(3*time.Second), *failure.RetryAfter, 2*time.Second)
+	})
 }
