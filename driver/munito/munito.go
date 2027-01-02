@@ -2,7 +2,6 @@
 package munito
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 
@@ -41,11 +40,11 @@ func WithOffline() Option { return func(o *options) { o.create.Internet = new(fa
 // WithPersistent requests persistent storage from Munito.
 func WithPersistent() Option { return func(o *options) { o.create.Persistent = new(true) } }
 
-type template string
+const provider = "munito"
 
 // Template selects a template for one enclave.Create call with enclave.WithTemplate.
 func Template(name string) enclave.Template {
-	return driver.NewTemplate(template(name))
+	return driver.NewTemplate(provider, "", name)
 }
 
 // New configures a Munito provider.
@@ -58,21 +57,16 @@ func New(key string, opts ...Option) enclave.Provider {
 		apply(&o)
 	}
 	p, err := native.New(o.Config)
-	return driver.Configure(p, err, func(ctx context.Context, opts driver.ProvisionOptions) (enclave.Ref, error) {
+	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
 		opts.WarnIdleTimeout(ctx)
-		req := o.create
-		if source := cmp.Or(opts.Template, o.template); source != (enclave.Template{}) {
-			selected, err := driver.TemplateValue[template](source)
-			if err != nil {
-				return enclave.Ref{}, err
-			}
-			if selected == "" {
-				return enclave.Ref{}, driver.Invalid("select Munito template")
-			}
-			req.Template = string(selected)
+		_, id, err := opts.Select(provider, o.template)
+		if err != nil {
+			return enclave.Ref{}, err
 		}
-		req.RequestID = opts.Name
-		req.Metadata = map[string]string{"enclave_request_id": opts.Name}
+		req := o.create
+		req.Template = id
+		req.RequestID = opts.RequestID
+		req.Metadata = map[string]string{"enclave_request_id": opts.RequestID}
 		return p.CreateWithOptions(ctx, req)
 	})
 }

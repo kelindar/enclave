@@ -28,7 +28,7 @@ import (
 func Example_clientLifecycle() {
 	ctx, client, ref := exampleExisting()
 	demo.Must(client.ResolveName(ctx, ref.Name))
-	created := demo.Must(client.CreateWithIdleTimeout(ctx, sandbox.CreateOptions{RequestID: demo.Name()}, 20*time.Minute))
+	created := demo.Must(client.Create(ctx, sandbox.CreateOptions{RequestID: demo.Name(), IdleTimeout: 20 * time.Minute}))
 	defer func() { demo.Check(client.Delete(ctx, created)) }()
 	demo.Must(client.ListSprites(ctx, sprites.ListOptions{}))
 }

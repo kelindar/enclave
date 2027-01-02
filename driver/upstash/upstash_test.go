@@ -44,7 +44,7 @@ func TestNilOption(t *testing.T) {
 
 func TestRuntime(t *testing.T) {
 	client := &http.Client{Transport: conformance.HTTP(t, nil, conformance.Exchange{Request: "POST /v2/box", JSON: `{"name":"task","runtime":"node"}`, Response: `{"id":"fresh"}`})}
-	source := upstash.New("key", upstash.WithHTTPClient(client), upstash.WithRuntime("node"))
+	source := upstash.New("key", upstash.WithHTTPClient(client), upstash.WithRuntime("node"), upstash.WithSnapshot("seed"), upstash.WithSnapshot(""))
 	got, err := driver.Create(t.Context(), source, "task")
 	require.NoError(t, err)
 	assert.Equal(t, "fresh", got.ID)

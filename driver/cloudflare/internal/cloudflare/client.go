@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gorilla/websocket"
 	sandbox "github.com/kelindar/enclave/internal/driver"
@@ -76,15 +75,7 @@ func (c *Client) UpdateHeaders(ctx context.Context, ref sandbox.SandboxRef, head
 
 // CreateWithHeaders creates the sandbox with an optional outbound header policy.
 func (c *Client) CreateWithHeaders(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string) (sandbox.SandboxRef, error) {
-	return c.create(ctx, opts, headers, 0)
-}
-
-// CreateWithIdleTimeout applies the timeout after creation when the bridge supports it.
-func (c *Client) CreateWithIdleTimeout(ctx context.Context, opts sandbox.CreateOptions, timeout time.Duration) (sandbox.SandboxRef, error) {
-	return c.create(ctx, opts, nil, timeout)
-}
-
-func (c *Client) create(ctx context.Context, opts sandbox.CreateOptions, headers map[string]map[string]string, timeout time.Duration) (sandbox.SandboxRef, error) {
+	timeout := opts.IdleTimeout
 	ref := sandbox.SandboxRef{Provider: provider, ID: opts.RequestID}
 	target := sandboxRoute(ref).RejectIf(timeout != 0 && !validTimeout(timeout), "set Cloudflare inactivity timeout", "")
 	if target.Err != nil {

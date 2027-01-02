@@ -1,11 +1,11 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
-	"time"
 )
 
 // Driver is the contract common to every supported adapter. Reattachment,
@@ -16,15 +16,8 @@ type Driver interface {
 	ProcessOpener
 }
 
-// ProvisionOptions applies to one Create call. Name is filled before dispatch.
-type ProvisionOptions struct {
-	Name        string
-	IdleTimeout time.Duration
-	Template    Template
-}
-
 // WarnIdleTimeout preserves the fallback for drivers without idle control.
-func (o ProvisionOptions) WarnIdleTimeout(ctx context.Context) {
+func (o CreateOptions) WarnIdleTimeout(ctx context.Context) {
 	if o.IdleTimeout > 0 {
 		slog.WarnContext(ctx, "sandbox idle timeout unsupported, keeping provider defaults", "timeout", o.IdleTimeout)
 	}
@@ -34,36 +27,32 @@ func (o ProvisionOptions) WarnIdleTimeout(ctx context.Context) {
 type Source struct {
 	provider Driver
 	err      error
-	create   func(context.Context, ProvisionOptions) (SandboxRef, error)
+	create   func(context.Context, CreateOptions) (SandboxRef, error)
 }
 
 // Configure binds a driver to its optional per-call creation policy.
-func Configure(p Driver, err error, create func(context.Context, ProvisionOptions) (SandboxRef, error)) Source {
-	if create == nil && p != nil {
-		create = func(ctx context.Context, o ProvisionOptions) (SandboxRef, error) {
-			if o.Template != (Template{}) {
-				return SandboxRef{}, Unsupported("create from template")
-			}
-			o.WarnIdleTimeout(ctx)
-			return p.Create(ctx, CreateOptions{RequestID: o.Name})
-		}
-	}
+func Configure(p Driver, err error, create func(context.Context, CreateOptions) (SandboxRef, error)) Source {
 	return Source{provider: p, err: err, create: create}
 }
 
-// Template holds a driver's private, immutable source selection.
-type Template struct{ value any }
+// Template is an opaque, provider-specific source. Only checkpoints need a source name.
+type Template struct{ provider, source, id string }
 
-// NewTemplate wraps a provider-specific selection for one Create call.
-func NewTemplate(value any) Template { return Template{value: value} }
+// NewTemplate binds a selection to the driver that can interpret it.
+func NewTemplate(provider, source, id string) Template {
+	return Template{provider, source, id}
+}
 
-// TemplateValue rejects a selection made for a different provider.
-func TemplateValue[T any](template Template) (T, error) {
-	value, ok := template.value.(T)
-	if !ok {
-		return value, Invalid("template does not match provider")
+// Select distinguishes an omitted template from an explicit empty ID.
+func (o CreateOptions) Select(provider string, fallback Template) (source, id string, err error) {
+	t := cmp.Or(o.Template, fallback)
+	if t == (Template{}) {
+		return "", "", nil
 	}
-	return value, nil
+	if t.provider != provider || t.id == "" {
+		return "", "", Invalid("invalid template for " + provider)
+	}
+	return t.source, t.id, nil
 }
 
 // Binding lets the agent runner use the same adapter without exposing it in the SDK.
@@ -83,15 +72,21 @@ func Bind(s Source) (Binding, error) {
 }
 
 func Create(ctx context.Context, s Source, name string) (SandboxRef, error) {
-	return Provision(ctx, s, ProvisionOptions{Name: name})
+	return Provision(ctx, s, CreateOptions{RequestID: name})
 }
 
 // Provision supplies a fresh destination before invoking the driver's creation policy.
-func Provision(ctx context.Context, s Source, opts ProvisionOptions) (SandboxRef, error) {
-	if opts.Name == "" {
+func Provision(ctx context.Context, s Source, opts CreateOptions) (SandboxRef, error) {
+	if opts.RequestID == "" {
 		var id [12]byte
 		rand.Read(id[:])
-		opts.Name = "enclave-" + hex.EncodeToString(id[:])
+		opts.RequestID = "enclave-" + hex.EncodeToString(id[:])
 	}
-	return s.create(ctx, opts)
+	if s.create != nil {
+		return s.create(ctx, opts)
+	}
+	if opts.Template != (Template{}) {
+		return SandboxRef{}, Unsupported("create from template")
+	}
+	return s.provider.Create(ctx, opts)
 }

@@ -27,12 +27,12 @@ func WithEndpoint(url string) Option {
 	return func(o *options) { o.Endpoint = url }
 }
 
-type checkpoint struct{ source, id string }
+const provider = "sprites"
 
 // Checkpoint selects a persistent fork for one enclave.Create call with enclave.WithTemplate.
 // The child inherits the source's idle timeout.
 func Checkpoint(sourceName, checkpointID string) enclave.Template {
-	return driver.NewTemplate(checkpoint{sourceName, checkpointID})
+	return driver.NewTemplate(provider, sourceName, checkpointID)
 }
 
 // New configures a Sprites provider.
@@ -45,18 +45,18 @@ func New(token string, opts ...Option) enclave.Provider {
 		apply(&o)
 	}
 	p, err := native.New(o.Config)
-	return driver.Configure(p, err, func(ctx context.Context, opts driver.ProvisionOptions) (enclave.Ref, error) {
-		if opts.Template == (enclave.Template{}) {
-			return p.CreateWithIdleTimeout(ctx, driver.CreateOptions{RequestID: opts.Name}, opts.IdleTimeout)
-		}
-		selected, err := driver.TemplateValue[checkpoint](opts.Template)
+	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
+		source, id, err := opts.Select(provider, enclave.Template{})
 		if err != nil {
 			return enclave.Ref{}, err
+		}
+		if id == "" {
+			return p.Create(ctx, opts)
 		}
 		if opts.IdleTimeout != 0 {
 			return enclave.Ref{}, driver.Unsupported("override template idle timeout")
 		}
-		return p.Fork(ctx, selected.source, selected.id, opts.Name)
+		return p.Fork(ctx, source, id, opts.RequestID)
 	})
 }
 

@@ -51,9 +51,9 @@ func TestSandboxIdleTimeout(t *testing.T) {
 	ctx := t.Context()
 	var received time.Duration
 	p := new(boxProvider)
-	source := driver.Configure(p, nil, func(_ context.Context, opts driver.ProvisionOptions) (Ref, error) {
+	source := driver.Configure(p, nil, func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
 		received = opts.IdleTimeout
-		return Ref{ID: opts.Name}, p.err
+		return Ref{ID: opts.RequestID}, p.err
 	})
 	timeout := WithSandboxIdleTimeout(20 * time.Minute)
 	box, err := Create(ctx, source, WithName("demo"), timeout)
@@ -79,9 +79,9 @@ func TestIdleFallback(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	source := driver.Configure(new(boxProvider), nil, func(ctx context.Context, opts driver.ProvisionOptions) (Ref, error) {
+	source := driver.Configure(new(boxProvider), nil, func(ctx context.Context, opts driver.CreateOptions) (Ref, error) {
 		opts.WarnIdleTimeout(ctx)
-		return Ref{ID: opts.Name}, nil
+		return Ref{ID: opts.RequestID}, nil
 	})
 	for _, d := range []time.Duration{0, time.Minute} {
 		box, err := Create(t.Context(), source, WithName("demo"), WithSandboxIdleTimeout(d))
@@ -178,8 +178,8 @@ func TestSandboxStream(t *testing.T) {
 func TestSandboxOptions(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{ID: "saved"}}
-	source := driver.Configure(p, nil, func(_ context.Context, opts driver.ProvisionOptions) (Ref, error) {
-		require.Equal(t, "saved", opts.Name)
+	source := driver.Configure(p, nil, func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
+		require.Equal(t, "saved", opts.RequestID)
 		return p.ref, nil
 	})
 	for _, opts := range [][]Option{{WithName("")}, {WithName("one"), WithName("two")}, {nil}} {
@@ -305,7 +305,7 @@ func TestTemplateSelection(t *testing.T) {
 	ctx := t.Context()
 	p := new(boxProvider)
 	source := driver.Configure(p, nil, nil)
-	template := WithTemplate(driver.NewTemplate("fixture"))
+	template := WithTemplate(driver.NewTemplate("local", "", "fixture"))
 	_, err := Create(ctx, source, WithTemplate(Template{}))
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 	_, err = Create(ctx, source, template)
@@ -313,15 +313,15 @@ func TestTemplateSelection(t *testing.T) {
 	_, err = Open(ctx, source, Ref{ID: "existing"}, template)
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 
-	source = driver.Configure(p, nil, func(_ context.Context, opts driver.ProvisionOptions) (Ref, error) {
-		selected, err := driver.TemplateValue[string](opts.Template)
+	source = driver.Configure(p, nil, func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
+		_, selected, err := opts.Select("local", Template{})
 		if err != nil {
 			return Ref{}, err
 		}
 		assert.Equal(t, time.Minute, opts.IdleTimeout)
-		return Ref{ID: selected, Name: opts.Name}, nil
+		return Ref{ID: selected, Name: opts.RequestID}, nil
 	})
-	_, err = Create(ctx, source, WithTemplate(driver.NewTemplate(123)))
+	_, err = Create(ctx, source, WithTemplate(driver.NewTemplate("other", "", "fixture")))
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 	box, err := Create(ctx, source, template, WithName("named"), WithSandboxIdleTimeout(time.Minute))
 	require.NoError(t, err)

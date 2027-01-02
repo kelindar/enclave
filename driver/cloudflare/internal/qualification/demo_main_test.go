@@ -24,7 +24,7 @@ func Example_lifecycle() {
 	ctx := context.Background()
 	c := bridge()
 	fmt.Println(demo.Must(c.Capabilities(ctx)))
-	ref, err := c.CreateWithIdleTimeout(ctx, sandbox.CreateOptions{RequestID: demo.Name()}, 20*time.Minute)
+	ref, err := c.Create(ctx, sandbox.CreateOptions{RequestID: demo.Name(), IdleTimeout: 20 * time.Minute})
 	if err != nil {
 		fmt.Println(ref, err)
 		return

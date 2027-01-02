@@ -33,7 +33,7 @@ type Sandbox struct {
 }
 
 type options struct {
-	driver.ProvisionOptions
+	driver.CreateOptions
 	deleteOnClose *bool
 }
 
@@ -55,10 +55,10 @@ func WithTemplate(template Template) Option {
 // WithName gives Create a fresh recovery name. Named workspaces survive Close by default.
 func WithName(name string) Option {
 	return func(o *options) error {
-		if name == "" || o.Name != "" {
+		if name == "" || o.RequestID != "" {
 			return driver.Invalid("expected one nonempty recovery name")
 		}
-		o.Name = name
+		o.RequestID = name
 		return nil
 	}
 }
@@ -109,11 +109,11 @@ func Create(ctx context.Context, p Provider, opts ...Option) (*Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	ref, err := driver.Provision(ctx, p, o.ProvisionOptions)
+	ref, err := driver.Provision(ctx, p, o.CreateOptions)
 	if err != nil && ref == (Ref{}) {
 		return nil, err
 	}
-	remove := o.Name == ""
+	remove := o.RequestID == ""
 	if o.deleteOnClose != nil {
 		remove = *o.deleteOnClose
 	}
@@ -127,7 +127,7 @@ func Open(ctx context.Context, p Provider, ref Ref, opts ...Option) (*Sandbox, e
 	if err != nil {
 		return nil, err
 	}
-	if ref.ID == "" || o.Name != "" {
+	if ref.ID == "" || o.RequestID != "" {
 		return nil, driver.Invalid("open requires a saved reference, not a name")
 	}
 	if o.Template != (Template{}) {

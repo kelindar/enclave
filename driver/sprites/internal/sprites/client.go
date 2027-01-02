@@ -118,13 +118,7 @@ var _ sandbox.Streamer = (*Client)(nil)
 // Create uses RequestID as the Sprite name. Persist a fresh name before each
 // creation so ResolveName can reconcile an ambiguous response.
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
-	return c.CreateWithIdleTimeout(ctx, opts, 0)
-}
-
-// CreateWithIdleTimeout creates a Sprite with an optional idle timeout. A zero
-// timeout keeps the provider default; non-zero values must be whole
-// milliseconds between ten seconds and twenty-four hours.
-func (c *Client) CreateWithIdleTimeout(ctx context.Context, opts sandbox.CreateOptions, timeout time.Duration) (sandbox.SandboxRef, error) {
+	timeout := opts.IdleTimeout
 	name := strings.TrimSpace(opts.RequestID)
 	if !validName(name) || !validIdleTimeout(timeout) {
 		return sandbox.SandboxRef{}, httpwire.Invalid("create Sprite")

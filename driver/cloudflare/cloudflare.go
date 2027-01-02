@@ -2,7 +2,6 @@
 package cloudflare
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/kelindar/enclave"
@@ -35,10 +34,5 @@ func New(endpoint, token string, opts ...Option) enclave.Provider {
 		apply(&o)
 	}
 	p, err := native.New(o.Config)
-	return driver.Configure(p, err, func(ctx context.Context, opts driver.ProvisionOptions) (enclave.Ref, error) {
-		if opts.Template != (enclave.Template{}) {
-			return enclave.Ref{}, driver.Unsupported("create from template")
-		}
-		return p.CreateWithIdleTimeout(ctx, driver.CreateOptions{RequestID: opts.Name}, opts.IdleTimeout)
-	})
+	return driver.Configure(p, err, nil)
 }

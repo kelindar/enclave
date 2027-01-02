@@ -16,7 +16,7 @@ type Option func(*options)
 type options struct {
 	native.Config
 	create   native.CreateOptions
-	snapshot string
+	snapshot enclave.Template
 }
 
 // WithHTTPClient supplies the HTTP client for API requests.
@@ -35,7 +35,14 @@ func WithRuntime(runtime string) Option {
 }
 
 // WithSnapshot restores new boxes from the specified snapshot.
-func WithSnapshot(id string) Option { return func(o *options) { o.snapshot = id } }
+func WithSnapshot(id string) Option {
+	return func(o *options) {
+		o.snapshot = Snapshot(id)
+		if id == "" {
+			o.snapshot = enclave.Template{}
+		}
+	}
+}
 
 // WithHeaders injects headers outside the sandbox. Keep the map immutable.
 func WithHeaders(headers map[string]map[string]string) Option {
@@ -49,11 +56,11 @@ func WithAllowedDomains(hosts ...string) Option {
 	}
 }
 
-type snapshot string
+const provider = "upstash"
 
 // Snapshot selects a snapshot for one enclave.Create call with enclave.WithTemplate.
 func Snapshot(id string) enclave.Template {
-	return driver.NewTemplate(snapshot(id))
+	return driver.NewTemplate(provider, "", id)
 }
 
 // New configures an Upstash Box provider.
@@ -66,19 +73,16 @@ func New(key string, opts ...Option) enclave.Provider {
 		apply(&o)
 	}
 	p, err := native.New(o.Config)
-	return driver.Configure(p, err, func(ctx context.Context, opts driver.ProvisionOptions) (enclave.Ref, error) {
+	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
 		opts.WarnIdleTimeout(ctx)
-		req := o.create
-		req.Name = opts.Name
-		if opts.Template != (enclave.Template{}) {
-			selected, err := driver.TemplateValue[snapshot](opts.Template)
-			if err != nil {
-				return enclave.Ref{}, err
-			}
-			return p.CreateFromSnapshot(ctx, string(selected), req)
+		_, id, err := opts.Select(provider, o.snapshot)
+		if err != nil {
+			return enclave.Ref{}, err
 		}
-		if o.snapshot != "" {
-			return p.CreateFromSnapshot(ctx, o.snapshot, req)
+		req := o.create
+		req.Name = opts.RequestID
+		if id != "" {
+			return p.CreateFromSnapshot(ctx, id, req)
 		}
 		return p.CreateWithOptions(ctx, req)
 	})

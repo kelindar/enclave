@@ -92,7 +92,11 @@ type TerminalAttacher interface {
 
 // CreateOptions.RequestID is a caller-persisted recovery input. Its meaning is
 // adapter-specific. Adapters reject nonempty values they cannot honor.
-type CreateOptions struct{ RequestID string }
+type CreateOptions struct {
+	RequestID   string
+	IdleTimeout time.Duration
+	Template    Template
+}
 
 // SandboxRef identifies a provider resource. The caller selects a client for
 // the account or namespace that owns the resource.

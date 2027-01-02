@@ -77,12 +77,14 @@ func TestIdleTimeout(t *testing.T) {
 	} {
 		reply := createReply(spriteRecord(opts.RequestID, "running"))
 		reply.JSON = `{"name":"sprite-1","config":{"idle_timeout_ms":` + ms + `}}`
-		ref, err := spriteRoutes(t, reply).CreateWithIdleTimeout(t.Context(), opts, d)
+		opts.IdleTimeout = d
+		ref, err := spriteRoutes(t, reply).Create(t.Context(), opts)
 		require.NoError(t, err)
 		assert.Equal(t, testRef(), ref)
 	}
 	for _, d := range []time.Duration{9 * time.Second, 10*time.Second + 1, 24*time.Hour + time.Millisecond} {
-		ref, err := spriteRoutes(t).CreateWithIdleTimeout(t.Context(), opts, d)
+		opts.IdleTimeout = d
+		ref, err := spriteRoutes(t).Create(t.Context(), opts)
 		assert.ErrorIs(t, err, sandbox.ErrInvalid)
 		assert.Empty(t, ref)
 	}
