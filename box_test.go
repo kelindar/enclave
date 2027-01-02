@@ -47,25 +47,19 @@ func (p *boxProvider) WriteFile(_ context.Context, _ Ref, _ string, r io.Reader)
 	return err
 }
 
-type idleProvider struct {
-	boxProvider
-	timeout time.Duration
-}
-
-func (p *idleProvider) CreateWithIdleTimeout(_ context.Context, opts driver.CreateOptions, timeout time.Duration) (Ref, error) {
-	p.timeout = timeout
-	return Ref{ID: opts.RequestID}, p.err
-}
-
 func TestSandboxIdleTimeout(t *testing.T) {
 	ctx := t.Context()
-	p := new(idleProvider)
-	source := driver.Configure(p, nil, nil)
+	var received time.Duration
+	p := new(boxProvider)
+	source := driver.Configure(p, nil, func(_ context.Context, opts driver.ProvisionOptions) (Ref, error) {
+		received = opts.IdleTimeout
+		return Ref{ID: opts.Name}, p.err
+	})
 	timeout := WithSandboxIdleTimeout(20 * time.Minute)
 	box, err := Create(ctx, source, WithName("demo"), timeout)
 	require.NoError(t, err)
 	assert.Equal(t, "demo", box.Ref().ID)
-	assert.Equal(t, 20*time.Minute, p.timeout)
+	assert.Equal(t, 20*time.Minute, received)
 	_, err = Open(ctx, source, box.Ref(), timeout)
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 	_, err = Create(ctx, source, WithSandboxIdleTimeout(-1))
@@ -85,8 +79,9 @@ func TestIdleFallback(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	source := driver.Configure(new(boxProvider), nil, func(_ context.Context, name string) (Ref, error) {
-		return Ref{ID: name}, nil
+	source := driver.Configure(new(boxProvider), nil, func(ctx context.Context, opts driver.ProvisionOptions) (Ref, error) {
+		opts.WarnIdleTimeout(ctx)
+		return Ref{ID: opts.Name}, nil
 	})
 	for _, d := range []time.Duration{0, time.Minute} {
 		box, err := Create(t.Context(), source, WithName("demo"), WithSandboxIdleTimeout(d))
@@ -183,8 +178,8 @@ func TestSandboxStream(t *testing.T) {
 func TestSandboxOptions(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{ID: "saved"}}
-	source := driver.Configure(p, nil, func(_ context.Context, name string) (Ref, error) {
-		require.Equal(t, "saved", name)
+	source := driver.Configure(p, nil, func(_ context.Context, opts driver.ProvisionOptions) (Ref, error) {
+		require.Equal(t, "saved", opts.Name)
 		return p.ref, nil
 	})
 	for _, opts := range [][]Option{{WithName("")}, {WithName("one"), WithName("two")}, {nil}} {
@@ -304,4 +299,32 @@ func TestHandleErrors(t *testing.T) {
 	require.NoError(t, err)
 	_, err = b.Read(ctx, "file")
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestTemplateSelection(t *testing.T) {
+	ctx := t.Context()
+	p := new(boxProvider)
+	source := driver.Configure(p, nil, nil)
+	template := WithTemplate(driver.NewTemplate("fixture"))
+	_, err := Create(ctx, source, WithTemplate(Template{}))
+	assert.ErrorIs(t, err, driver.ErrInvalid)
+	_, err = Create(ctx, source, template)
+	assert.ErrorIs(t, err, driver.ErrUnsupported)
+	_, err = Open(ctx, source, Ref{ID: "existing"}, template)
+	assert.ErrorIs(t, err, driver.ErrInvalid)
+
+	source = driver.Configure(p, nil, func(_ context.Context, opts driver.ProvisionOptions) (Ref, error) {
+		selected, err := driver.TemplateValue[string](opts.Template)
+		if err != nil {
+			return Ref{}, err
+		}
+		assert.Equal(t, time.Minute, opts.IdleTimeout)
+		return Ref{ID: selected, Name: opts.Name}, nil
+	})
+	_, err = Create(ctx, source, WithTemplate(driver.NewTemplate(123)))
+	assert.ErrorIs(t, err, driver.ErrInvalid)
+	box, err := Create(ctx, source, template, WithName("named"), WithSandboxIdleTimeout(time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, Ref{ID: "fixture", Name: "named"}, box.Ref())
+	assert.NoError(t, box.Close())
 }

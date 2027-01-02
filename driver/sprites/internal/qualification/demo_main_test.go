@@ -73,7 +73,9 @@ func Example_clientCheckpointsAndSessions() {
 	ctx, client, ref := exampleExisting()
 
 	demo.Must(client.ListCheckpoints(ctx, ref))
-	demo.Must(client.GetCheckpoint(ctx, ref, "checkpoint-id"))
+	checkpoint := demo.Must(client.GetCheckpoint(ctx, ref, "checkpoint-id"))
+	child := demo.Must(client.Fork(ctx, ref.Name, checkpoint.ID, demo.Name()))
+	defer func() { demo.Check(client.Delete(ctx, child)) }()
 	demo.Must(client.ListSessions(ctx, ref))
 	demo.Must(client.KillSession(ctx, ref, "session-id", "TERM"))
 }

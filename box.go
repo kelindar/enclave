@@ -15,6 +15,10 @@ import (
 
 // Provider is an opaque connection configuration from a provider package.
 type Provider = driver.Source
+
+// Template selects a prepared environment supplied by a provider package.
+type Template = driver.Template
+
 type binding = driver.Binding
 
 // Sandbox binds a remote workspace to its provider. Save Ref for recovery.
@@ -29,21 +33,32 @@ type Sandbox struct {
 }
 
 type options struct {
-	name          string
+	driver.ProvisionOptions
 	deleteOnClose *bool
-	idleTimeout   time.Duration
 }
 
 // Option configures a sandbox handle.
 type Option func(*options) error
 
+// WithTemplate selects a prepared environment for this Create only.
+// It overrides the provider's default template and cannot be used with Open.
+func WithTemplate(template Template) Option {
+	return func(o *options) error {
+		if o.Template != (Template{}) || template == (Template{}) {
+			return driver.Invalid("expected one template")
+		}
+		o.Template = template
+		return nil
+	}
+}
+
 // WithName gives Create a fresh recovery name. Named workspaces survive Close by default.
 func WithName(name string) Option {
 	return func(o *options) error {
-		if name == "" || o.name != "" {
+		if name == "" || o.Name != "" {
 			return driver.Invalid("expected one nonempty recovery name")
 		}
-		o.name = name
+		o.Name = name
 		return nil
 	}
 }
@@ -56,7 +71,7 @@ func WithSandboxIdleTimeout(timeout time.Duration) Option {
 		if timeout < 0 {
 			return driver.Invalid("negative sandbox idle timeout")
 		}
-		o.idleTimeout = timeout
+		o.IdleTimeout = timeout
 		return nil
 	}
 }
@@ -94,11 +109,11 @@ func Create(ctx context.Context, p Provider, opts ...Option) (*Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	ref, err := driver.CreateWithIdleTimeout(ctx, p, o.name, o.idleTimeout)
+	ref, err := driver.Provision(ctx, p, o.ProvisionOptions)
 	if err != nil && ref == (Ref{}) {
 		return nil, err
 	}
-	remove := o.name == ""
+	remove := o.Name == ""
 	if o.deleteOnClose != nil {
 		remove = *o.deleteOnClose
 	}
@@ -112,10 +127,13 @@ func Open(ctx context.Context, p Provider, ref Ref, opts ...Option) (*Sandbox, e
 	if err != nil {
 		return nil, err
 	}
-	if ref.ID == "" || o.name != "" {
+	if ref.ID == "" || o.Name != "" {
 		return nil, driver.Invalid("open requires a saved reference, not a name")
 	}
-	if o.idleTimeout != 0 {
+	if o.Template != (Template{}) {
+		return nil, driver.Invalid("template requires Create")
+	}
+	if o.IdleTimeout != 0 {
 		return nil, driver.Invalid("sandbox idle timeout requires Create")
 	}
 	conn, err := driver.Bind(p)

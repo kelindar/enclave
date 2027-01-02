@@ -49,6 +49,13 @@ func WithAllowedDomains(hosts ...string) Option {
 	}
 }
 
+type snapshot string
+
+// Snapshot selects a snapshot for one enclave.Create call with enclave.WithTemplate.
+func Snapshot(id string) enclave.Template {
+	return driver.NewTemplate(snapshot(id))
+}
+
 // New configures an Upstash Box provider.
 func New(key string, opts ...Option) enclave.Provider {
 	o := options{Config: native.Config{APIKey: key}}
@@ -59,9 +66,17 @@ func New(key string, opts ...Option) enclave.Provider {
 		apply(&o)
 	}
 	p, err := native.New(o.Config)
-	return driver.Configure(p, err, func(ctx context.Context, name string) (enclave.Ref, error) {
+	return driver.Configure(p, err, func(ctx context.Context, opts driver.ProvisionOptions) (enclave.Ref, error) {
+		opts.WarnIdleTimeout(ctx)
 		req := o.create
-		req.Name = name
+		req.Name = opts.Name
+		if opts.Template != (enclave.Template{}) {
+			selected, err := driver.TemplateValue[snapshot](opts.Template)
+			if err != nil {
+				return enclave.Ref{}, err
+			}
+			return p.CreateFromSnapshot(ctx, string(selected), req)
+		}
 		if o.snapshot != "" {
 			return p.CreateFromSnapshot(ctx, o.snapshot, req)
 		}

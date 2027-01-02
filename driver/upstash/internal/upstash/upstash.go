@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	sandbox "github.com/kelindar/enclave/internal/driver"
@@ -102,7 +103,7 @@ func (c *Client) CreateWithOptions(ctx context.Context, opts CreateOptions) (san
 func (c *Client) CreateFromSnapshot(ctx context.Context, snapshotID string, opts RestoreOptions) (sandbox.SandboxRef, error) {
 	const op = "restore upstash snapshot"
 	target := route{Path: "/v2/box/from-snapshot"}.Check(validatePolicy(opts.NetworkPolicy)).
-		RejectIf(strings.TrimSpace(snapshotID) == "" || strings.ContainsRune(snapshotID, 0), op, "").
+		RejectIf(strings.TrimSpace(snapshotID) == "" || strings.ContainsRune(snapshotID, 0) || !utf8.ValidString(snapshotID), op, "").
 		Check(unsupportedIf(opts.RequestID != "", op))
 	body := struct {
 		CreateOptions

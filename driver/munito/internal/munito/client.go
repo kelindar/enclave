@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/kelindar/enclave/internal/execwire"
@@ -99,6 +100,8 @@ type createRequest struct {
 func (o CreateOptions) request() (createRequest, error) {
 	const op = "create Munito sandbox"
 	switch {
+	case o.Template != "" && (strings.TrimSpace(o.Template) == "" || strings.ContainsRune(o.Template, 0) || !utf8.ValidString(o.Template)):
+		return createRequest{}, invalid(op, "invalid template")
 	case o.RequestID != "" && strings.TrimSpace(o.RequestID) == "":
 		return createRequest{}, invalid(op, "request ID is blank")
 	case o.VCPUs < 0 || o.MemoryMiB < 0 || o.DiskGiB < 0 || o.TimeoutSeconds < 0:

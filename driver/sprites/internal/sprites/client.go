@@ -392,6 +392,12 @@ func versionHeaders() http.Header {
 	return http.Header{"Sprites-Api-Version": []string{apiVersion}}
 }
 
+type providerError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
+
 func responseError(op string, resp *http.Response, mutation bool) error {
 	var payload struct {
 		Error     json.RawMessage `json:"error"`
@@ -403,10 +409,7 @@ func responseError(op string, resp *http.Response, mutation bool) error {
 	_ = json.Unmarshal(body, &payload)
 	status := strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
 	failure := &sandbox.Error{Op: op + " (HTTP " + status + ")", Kind: httpwire.StatusKind(resp.StatusCode, sandbox.ErrTemporary), Outcome: sandbox.Rejected, RequestID: responseRequestID(resp)}
-	var nested struct {
-		Message   string `json:"message"`
-		RequestID string `json:"request_id"`
-	}
+	var nested providerError
 	_ = json.Unmarshal(payload.Error, &nested)
 	failure.RequestID = cmp.Or(failure.RequestID, payload.RequestID, nested.RequestID)
 	if mutation && resp.StatusCode >= 500 {

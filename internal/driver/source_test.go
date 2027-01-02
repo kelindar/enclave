@@ -27,7 +27,9 @@ func TestSource(t *testing.T) {
 	ref, err := Create(t.Context(), src, "")
 	require.NoError(t, err)
 	assert.Regexp(t, "^enclave-[0-9a-f]{24}$", ref.ID)
-	src.create = func(_ context.Context, name string) (SandboxRef, error) { return SandboxRef{Name: name}, nil }
+	src.create = func(_ context.Context, opts ProvisionOptions) (SandboxRef, error) {
+		return SandboxRef{Name: opts.Name}, nil
+	}
 	ref, err = Create(t.Context(), src, "chosen")
 	require.NoError(t, err)
 	assert.Equal(t, "chosen", ref.Name)

@@ -7,6 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kelindar/enclave"
+	"github.com/kelindar/enclave/driver/cloudflare"
+	"github.com/kelindar/enclave/driver/munito"
+	"github.com/kelindar/enclave/driver/sprites"
+	"github.com/kelindar/enclave/driver/upstash"
 	"github.com/kelindar/enclave/internal/conformance"
 	sandbox "github.com/kelindar/enclave/internal/driver"
 	"github.com/stretchr/testify/require"
@@ -96,5 +101,25 @@ func TestUpstashProvision(t *testing.T) {
 		t.Setenv("ENCLAVE_UPSTASH_SNAPSHOT_ID", id)
 		_, err = create(t.Context(), sandbox.CreateOptions{RequestID: "example"}, nil)
 		require.Error(t, err)
+	}
+}
+
+func TestTemplateProviders(t *testing.T) {
+	client := &http.Client{Transport: conformance.HTTP(t, nil)}
+	for name, tc := range map[string]struct {
+		provider enclave.Provider
+		template enclave.Template
+		kind     error
+	}{
+		"sprites":    {sprites.New("key", sprites.WithHTTPClient(client)), upstash.Snapshot("snapshot"), sandbox.ErrInvalid},
+		"upstash":    {upstash.New("key", upstash.WithHTTPClient(client)), munito.Template("image"), sandbox.ErrInvalid},
+		"munito":     {munito.New("key", munito.WithHTTPClient(client)), sprites.Checkpoint("base", "v1"), sandbox.ErrInvalid},
+		"cloudflare": {cloudflare.New("https://fixture.example", "key", cloudflare.WithHTTPClient(client)), sprites.Checkpoint("base", "v1"), sandbox.ErrUnsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box, err := enclave.Create(t.Context(), tc.provider, enclave.WithTemplate(tc.template))
+			require.ErrorIs(t, err, tc.kind)
+			require.Nil(t, box)
+		})
 	}
 }
