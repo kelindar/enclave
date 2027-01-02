@@ -4,8 +4,9 @@ go 1.26.0
 
 require (
 	github.com/kelindar/bench v0.4.3
-	github.com/kelindar/enclave v0.3.1
+	github.com/kelindar/enclave v0.4.0
 	github.com/kelindar/enclave/driver/cloudflare v0.2.0
+	github.com/stretchr/testify v1.12.1
 )
 
 require (
@@ -19,6 +20,7 @@ require (
 	github.com/tklauser/go-sysconf v0.3.16 // indirect
 	github.com/tklauser/numcpus v0.11.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
+	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	gonum.org/v1/gonum v0.17.0 // indirect
 )

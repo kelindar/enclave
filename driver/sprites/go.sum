@@ -14,8 +14,8 @@ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aN
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/hashicorp/go-cleanhttp v0.5.2 h1:035FKYIWjmULyFRBKPs8TBQoi0x6d9G4xc9neXJWAZQ=
 github.com/hashicorp/go-cleanhttp v0.5.2/go.mod h1:kO/YDlP8L1346E6Sodw+PrpBSV4/SoxCXGY6BqNFT48=
-github.com/kelindar/enclave v0.3.1 h1:+YXKzMKG7vPjIqv/csZ0ogYsuj6zM5/lz2RlyDXLwPM=
-github.com/kelindar/enclave v0.3.1/go.mod h1:UfDS5VzVp3nCqa/f4dSL5cJeL5RdLqWyFrgxUeHxG6M=
+github.com/kelindar/enclave v0.4.0 h1:sQ11VYGlhF9scLPZNEC0YDgA0T0/2dqlbD7KeUyXFhw=
+github.com/kelindar/enclave v0.4.0/go.mod h1:UfDS5VzVp3nCqa/f4dSL5cJeL5RdLqWyFrgxUeHxG6M=
 github.com/klauspost/compress v1.17.9 h1:6KIumPrER1LHsvBVuDa0r5xaG0Es51mhhB9BQB2qeMA=
 github.com/klauspost/compress v1.17.9/go.mod h1:Di0epgTjJY877eYKx5yC51cX2A2Vl2ibi7bDH9ttBbw=
 github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0SNc=

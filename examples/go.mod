@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/coder/acp-go-sdk v0.20.0
-	github.com/kelindar/enclave v0.3.1
+	github.com/kelindar/enclave v0.4.0
 	github.com/kelindar/enclave/driver/cloudflare v0.0.0
 	github.com/kelindar/enclave/driver/munito v0.0.0
 	github.com/kelindar/enclave/driver/sprites v0.0.0

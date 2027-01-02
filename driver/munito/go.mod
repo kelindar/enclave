@@ -3,7 +3,7 @@ module github.com/kelindar/enclave/driver/munito
 go 1.26.0
 
 require (
-	github.com/kelindar/enclave v0.3.1
+	github.com/kelindar/enclave v0.4.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.57.0
 )
