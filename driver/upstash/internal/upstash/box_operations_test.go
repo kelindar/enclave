@@ -37,7 +37,7 @@ func TestResolveLostCreate(t *testing.T) {
 func TestPolicyValidation(t *testing.T) {
 	client := boxRoutes(t)
 	policy := NetworkPolicy{Mode: "allow-all", DeniedCIDRs: []string{"0.0.0.0/0"}}
-	_, err := client.CreateFromSnapshot(context.Background(), "snapshot", RestoreOptions{NetworkPolicy: &policy})
+	_, err := client.CreateFromSnapshot(context.Background(), "snapshot", CreateOptions{NetworkPolicy: &policy})
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 	assert.Equal(t, sandbox.Running, statusFor("idle").State)
 }
@@ -704,9 +704,10 @@ func TestBoxFiles(t *testing.T) {
 	assert.ErrorIs(t, err, sandbox.ErrInvalid)
 }
 
+const deny = "deny-all"
+
 func TestBoxPolicy(t *testing.T) {
 	const host = "example.com"
-	const deny = "deny-all"
 	ctx := t.Context()
 	c := boxRoutes(t,
 		conformance.Exchange{Request: "POST /v2/box/box_1/pause"},

@@ -23,27 +23,26 @@ func (o CreateOptions) WarnIdleTimeout(ctx context.Context) {
 	}
 }
 
-// Source encapsulates an adapter and its creation policy.
+// Source encapsulates a configured adapter or its initialization error.
 type Source struct {
 	provider Driver
 	err      error
-	create   func(context.Context, CreateOptions) (SandboxRef, error)
 }
 
 // New applies the driver options before constructing a client.
-func New[T any, O ~func(*T)](name string, cfg T, opts []O, connect func(T) Source) Source {
+func New[T any, O ~func(*T), D Driver](name string, cfg T, opts []O, connect func(T) (D, error)) Source {
 	for _, apply := range opts {
 		if apply == nil {
 			return Source{err: Invalid("nil " + name + " option")}
 		}
 		apply(&cfg)
 	}
-	return connect(cfg)
+	return Configure(connect(cfg))
 }
 
-// Configure binds a driver to its optional per-call creation policy.
-func Configure(p Driver, err error, create func(context.Context, CreateOptions) (SandboxRef, error)) Source {
-	return Source{provider: p, err: err, create: create}
+// Configure records the result of constructing a driver.
+func Configure(p Driver, err error) Source {
+	return Source{provider: p, err: err}
 }
 
 // Template is an opaque, provider-specific source. Only checkpoints need a source name.
@@ -92,12 +91,6 @@ func Provision(ctx context.Context, s Source, opts CreateOptions) (SandboxRef, e
 		var id [12]byte
 		rand.Read(id[:])
 		opts.RequestID = "enclave-" + hex.EncodeToString(id[:])
-	}
-	if s.create != nil {
-		return s.create(ctx, opts)
-	}
-	if opts.Template != (Template{}) {
-		return SandboxRef{}, Unsupported("create from template")
 	}
 	return s.provider.Create(ctx, opts)
 }

@@ -13,7 +13,7 @@ import (
 // Option configures New. HTTP options do not affect WebSocket connections.
 type Option func(*options)
 
-type options native.Config
+type options = native.Config
 
 // WithHTTPClient supplies the HTTP client for API requests.
 func WithHTTPClient(client *http.Client) Option {
@@ -35,24 +35,7 @@ func Checkpoint(sourceName, checkpointID string) enclave.Template {
 
 // New configures a Sprites provider.
 func New(token string, opts ...Option) enclave.Provider {
-	return driver.New(provider, options{Token: token}, opts, options.connect)
-}
-
-func (o options) connect() enclave.Provider {
-	p, err := native.New(native.Config(o))
-	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
-		source, id, err := opts.Select(provider, enclave.Template{})
-		if err != nil {
-			return enclave.Ref{}, err
-		}
-		if id == "" {
-			return p.Create(ctx, opts)
-		}
-		if opts.IdleTimeout != 0 {
-			return enclave.Ref{}, driver.Unsupported("override template idle timeout")
-		}
-		return p.Fork(ctx, source, id, opts.RequestID)
-	})
+	return driver.New(provider, options{Token: token}, opts, native.New)
 }
 
 // ResolveName looks up a fresh, never-reused name after an uncertain Create.

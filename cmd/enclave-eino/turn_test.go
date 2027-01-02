@@ -146,7 +146,7 @@ func TestChatRunnerDisconnect(t *testing.T) {
 	t.Setenv("ENCLAVE_MODEL_NAME", "fixture")
 	t.Setenv("ENCLAVE_MODEL_EXTERNAL", "true")
 	p := &pipeProvider{gateway: gateway}
-	box, err := enclave.Open(t.Context(), sandbox.Configure(p, nil, nil), enclave.Ref{Provider: "local", ID: "test"})
+	box, err := enclave.Open(t.Context(), sandbox.Configure(p, nil), enclave.Ref{Provider: "local", ID: "test"})
 	require.NoError(t, err)
 	c, err := agent.Create(box,
 		agent.WithDir(t.TempDir()), agent.WithSettings(agent.Settings{IdleTimeout: time.Minute}),

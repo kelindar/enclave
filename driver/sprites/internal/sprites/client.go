@@ -118,6 +118,16 @@ var _ sandbox.Streamer = (*Client)(nil)
 // Create uses RequestID as the Sprite name. Persist a fresh name before each
 // creation so ResolveName can reconcile an ambiguous response.
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
+	if opts.Template != (sandbox.Template{}) {
+		source, id, err := opts.Select(provider, sandbox.Template{})
+		if err != nil {
+			return sandbox.SandboxRef{}, err
+		}
+		if opts.IdleTimeout != 0 {
+			return sandbox.SandboxRef{}, sandbox.Unsupported("override template idle timeout")
+		}
+		return c.Fork(ctx, source, id, opts.RequestID)
+	}
 	timeout := opts.IdleTimeout
 	name := strings.TrimSpace(opts.RequestID)
 	if !validName(name) || !validIdleTimeout(timeout) {

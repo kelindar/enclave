@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/kelindar/enclave"
 	"github.com/kelindar/enclave/driver/cloudflare"
 	"github.com/kelindar/enclave/internal/conformance"
 	driver "github.com/kelindar/enclave/internal/driver"
@@ -30,4 +31,10 @@ func TestCreate(t *testing.T) {
 func TestNilOption(t *testing.T) {
 	_, err := driver.Bind(cloudflare.New("https://fixture.example", "fixture", nil))
 	require.ErrorIs(t, err, driver.ErrInvalid)
+}
+
+func TestUnsupportedTemplate(t *testing.T) {
+	p := cloudflare.New("https://fixture.example", "fixture", cloudflare.WithHTTPClient(&http.Client{Transport: conformance.HTTP(t, nil)}))
+	_, err := enclave.Create(t.Context(), p, enclave.WithTemplate(driver.NewTemplate("other", "", "fixture")))
+	require.ErrorIs(t, err, driver.ErrUnsupported)
 }

@@ -27,8 +27,15 @@ const (
 	DefaultEndpoint = "https://api.munito.ai/sandboxes/v1"
 )
 
+// Defaults holds the settings shared by all Create calls on a client.
+type Defaults struct {
+	Template             sandbox.Template
+	Internet, Persistent *bool
+}
+
 // Config configures the Munito API endpoint and credentials.
 type Config struct {
+	Defaults
 	APIKey string
 
 	Endpoint   string
@@ -38,7 +45,8 @@ type Config struct {
 // Client is safe for concurrent use. It does not keep a local sandbox or
 // command registry; all state lives with Munito and with the caller.
 type Client struct {
-	apiKey string
+	defaults Defaults
+	apiKey   string
 
 	endpoint string
 	http     http.Client
@@ -58,6 +66,7 @@ func New(config Config) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
+		defaults: config.Defaults,
 		apiKey:   config.APIKey,
 		endpoint: endpoint,
 		http:     httpwire.Client(config.HTTPClient, 0),
@@ -125,7 +134,16 @@ func (o CreateOptions) request() (createRequest, error) {
 // Create provisions a default Munito sandbox. Persist RequestID before the
 // call to use it as Munito's idempotency key.
 func (c *Client) Create(ctx context.Context, opts sandbox.CreateOptions) (sandbox.SandboxRef, error) {
-	return c.CreateWithOptions(ctx, CreateOptions{RequestID: opts.RequestID})
+	opts.WarnIdleTimeout(ctx)
+	_, id, err := opts.Select(Provider, c.defaults.Template)
+	if err != nil {
+		return sandbox.SandboxRef{}, err
+	}
+	return c.CreateWithOptions(ctx, CreateOptions{
+		RequestID: opts.RequestID, Template: id,
+		Internet: c.defaults.Internet, Persistent: c.defaults.Persistent,
+		Metadata: map[string]string{"enclave_request_id": opts.RequestID},
+	})
 }
 
 // CreateWithOptions creates a sandbox with Munito's native settings.

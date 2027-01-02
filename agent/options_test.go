@@ -76,7 +76,7 @@ func (p *commandProbe) OpenProcess(_ context.Context, _ enclave.Ref, cmd driver.
 
 func TestModelDefaults(t *testing.T) {
 	p := new(commandProbe)
-	box, err := enclave.Create(t.Context(), driver.Configure(p, nil, nil), enclave.WithName("test"))
+	box, err := enclave.Create(t.Context(), driver.Configure(p, nil), enclave.WithName("test"))
 	require.NoError(t, err)
 	s, err := Create(box, WithModel("fixture"), WithInstructions("test"))
 	require.NoError(t, err)

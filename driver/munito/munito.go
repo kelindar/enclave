@@ -2,7 +2,6 @@
 package munito
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/kelindar/enclave"
@@ -13,11 +12,7 @@ import (
 // Option configures New. HTTP options do not affect WebSocket connections.
 type Option func(*options)
 
-type options struct {
-	native.Config
-	create   native.CreateOptions
-	template enclave.Template
-}
+type options = native.Config
 
 // WithHTTPClient supplies the HTTP client for API requests.
 func WithHTTPClient(client *http.Client) Option {
@@ -31,39 +26,21 @@ func WithEndpoint(url string) Option {
 
 // WithTemplate selects a sandbox template.
 func WithTemplate(name string) Option {
-	return func(o *options) { o.template = Template(name) }
+	return func(o *options) { o.Template = Template(name) }
 }
 
 // WithOffline disables internet access.
-func WithOffline() Option { return func(o *options) { o.create.Internet = new(false) } }
+func WithOffline() Option { return func(o *options) { o.Internet = new(false) } }
 
 // WithPersistent requests persistent storage from Munito.
-func WithPersistent() Option { return func(o *options) { o.create.Persistent = new(true) } }
-
-const provider = "munito"
+func WithPersistent() Option { return func(o *options) { o.Persistent = new(true) } }
 
 // Template selects a template for one enclave.Create call with enclave.WithTemplate.
 func Template(name string) enclave.Template {
-	return driver.NewTemplate(provider, "", name)
+	return driver.NewTemplate(native.Provider, "", name)
 }
 
 // New configures a Munito provider.
 func New(key string, opts ...Option) enclave.Provider {
-	return driver.New(provider, options{Config: native.Config{APIKey: key}}, opts, options.connect)
-}
-
-func (o options) connect() enclave.Provider {
-	p, err := native.New(o.Config)
-	return driver.Configure(p, err, func(ctx context.Context, opts driver.CreateOptions) (enclave.Ref, error) {
-		opts.WarnIdleTimeout(ctx)
-		_, id, err := opts.Select(provider, o.template)
-		if err != nil {
-			return enclave.Ref{}, err
-		}
-		req := o.create
-		req.Template = id
-		req.RequestID = opts.RequestID
-		req.Metadata = map[string]string{"enclave_request_id": opts.RequestID}
-		return p.CreateWithOptions(ctx, req)
-	})
+	return driver.New(native.Provider, options{APIKey: key}, opts, native.New)
 }

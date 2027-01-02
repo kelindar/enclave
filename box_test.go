@@ -21,12 +21,18 @@ type boxProvider struct {
 	command  driver.Command
 	file     bytes.Buffer
 	deleted  Ref
+	onCreate func(context.Context, driver.CreateOptions) (Ref, error)
 	onDelete func(context.Context) error
 	err      error
 }
 
-func (p *boxProvider) Create(context.Context, driver.CreateOptions) (Ref, error) { return p.ref, p.err }
-func (p *boxProvider) Status(context.Context, Ref) (Status, error)               { return Status{}, p.err }
+func (p *boxProvider) Create(ctx context.Context, opts driver.CreateOptions) (Ref, error) {
+	if p.onCreate != nil {
+		return p.onCreate(ctx, opts)
+	}
+	return p.ref, p.err
+}
+func (p *boxProvider) Status(context.Context, Ref) (Status, error) { return Status{}, p.err }
 func (p *boxProvider) Delete(ctx context.Context, ref Ref) error {
 	p.deleted = ref
 	if p.onDelete != nil {
@@ -51,10 +57,11 @@ func TestSandboxIdleTimeout(t *testing.T) {
 	ctx := t.Context()
 	var received time.Duration
 	p := new(boxProvider)
-	source := driver.Configure(p, nil, func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
+	p.onCreate = func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
 		received = opts.IdleTimeout
 		return Ref{ID: opts.RequestID}, p.err
-	})
+	}
+	source := driver.Configure(p, nil)
 	timeout := WithSandboxIdleTimeout(20 * time.Minute)
 	box, err := Create(ctx, source, WithName("demo"), timeout)
 	require.NoError(t, err)
@@ -79,10 +86,12 @@ func TestIdleFallback(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	source := driver.Configure(new(boxProvider), nil, func(ctx context.Context, opts driver.CreateOptions) (Ref, error) {
+	p := new(boxProvider)
+	p.onCreate = func(ctx context.Context, opts driver.CreateOptions) (Ref, error) {
 		opts.WarnIdleTimeout(ctx)
 		return Ref{ID: opts.RequestID}, nil
-	})
+	}
+	source := driver.Configure(p, nil)
 	for _, d := range []time.Duration{0, time.Minute} {
 		box, err := Create(t.Context(), source, WithName("demo"), WithSandboxIdleTimeout(d))
 		require.NoError(t, err)
@@ -95,11 +104,11 @@ func TestIdleFallback(t *testing.T) {
 func TestSandbox(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{Provider: "test", ID: "box"}}
-	box, err := Create(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil))
 	require.NoError(t, err)
 	require.Equal(t, p.ref, box.Ref())
 	require.NoError(t, box.Write(ctx, "file", []byte("saved")))
-	restored, err := Open(ctx, driver.Configure(p, nil, nil), box.Ref())
+	restored, err := Open(ctx, driver.Configure(p, nil), box.Ref())
 	require.NoError(t, err)
 	data, err := restored.Read(ctx, "file")
 	require.NoError(t, err)
@@ -110,20 +119,20 @@ func TestSandbox(t *testing.T) {
 	require.NoError(t, restored.Delete(ctx))
 	require.Equal(t, p.ref, p.deleted)
 	p.err = driver.ErrUnknown
-	partial, err := Create(ctx, driver.Configure(p, nil, nil))
+	partial, err := Create(ctx, driver.Configure(p, nil))
 	require.ErrorIs(t, err, driver.ErrUnknown)
 	require.Equal(t, p.ref, partial.Ref())
 	p.deleted = Ref{}
 	require.NoError(t, partial.Close())
 	require.Zero(t, p.deleted)
-	_, err = Open(ctx, driver.Configure(p, nil, nil), p.ref)
+	_, err = Open(ctx, driver.Configure(p, nil), p.ref)
 	require.ErrorIs(t, err, driver.ErrUnknown)
 }
 
 func TestSandboxRun(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{ID: "box"}}
-	box, err := Create(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil))
 	require.NoError(t, err)
 	p.result = Result{Stdout: []byte("output"), ExitCode: new(int)}
 	out, err := box.Run(ctx, "echo output")
@@ -160,7 +169,7 @@ func (p streamingProvider) ExecStream(ctx context.Context, ref Ref, cmd driver.C
 func TestSandboxStream(t *testing.T) {
 	ctx := t.Context()
 	p := streamingProvider{&boxProvider{ref: Ref{ID: "box"}, result: Result{ExitCode: new(7)}}}
-	box, err := Create(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil))
 	require.NoError(t, err)
 	var stdout, stderr bytes.Buffer
 	result, err := box.Exec(ctx, Command{Argv: []string{"sh", "-c", "exit 7"}, Stdout: &stdout, Stderr: &stderr})
@@ -178,10 +187,11 @@ func TestSandboxStream(t *testing.T) {
 func TestSandboxOptions(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{ID: "saved"}}
-	source := driver.Configure(p, nil, func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
+	p.onCreate = func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
 		require.Equal(t, "saved", opts.RequestID)
 		return p.ref, nil
-	})
+	}
+	source := driver.Configure(p, nil)
 	for _, opts := range [][]Option{{WithName("")}, {WithName("one"), WithName("two")}, {nil}} {
 		_, err := Create(ctx, source, opts...)
 		require.ErrorIs(t, err, driver.ErrInvalid)
@@ -203,7 +213,7 @@ func TestSandboxOptions(t *testing.T) {
 func TestClosePolicy(t *testing.T) {
 	ctx := t.Context()
 	p := &boxProvider{ref: Ref{ID: "test"}}
-	source := driver.Configure(p, nil, nil)
+	source := driver.Configure(p, nil)
 	calls := 0
 	p.onDelete = func(context.Context) error { calls++; return nil }
 	box, err := Create(ctx, source, WithDeleteOnClose(false))
@@ -232,7 +242,7 @@ func TestConcurrentClose(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	p := &boxProvider{ref: Ref{ID: "temp"}}
-	box, err := Create(ctx, driver.Configure(p, nil, nil))
+	box, err := Create(ctx, driver.Configure(p, nil))
 	require.NoError(t, err)
 	cancel()
 
@@ -270,7 +280,7 @@ func (failedReader) ReadFile(context.Context, Ref, string, io.Writer) error {
 func TestHandleErrors(t *testing.T) {
 	ctx := t.Context()
 	ref := Ref{ID: "test"}
-	broken := driver.Configure(nil, driver.ErrAuth, nil)
+	broken := driver.Configure(nil, driver.ErrAuth)
 	for name, tc := range map[string]struct {
 		p    Provider
 		ref  Ref
@@ -291,11 +301,11 @@ func TestHandleErrors(t *testing.T) {
 	_, err := Create(ctx, broken)
 	require.ErrorIs(t, err, driver.ErrAuth)
 	p := &boxProvider{err: driver.ErrTemporary}
-	b, err := Create(ctx, driver.Configure(p, nil, nil))
+	b, err := Create(ctx, driver.Configure(p, nil))
 	require.ErrorIs(t, err, driver.ErrTemporary)
 	require.Nil(t, b)
 	p.err = nil
-	b, err = Open(ctx, driver.Configure(failedReader{p}, nil, nil), ref, WithDeleteOnClose(false))
+	b, err = Open(ctx, driver.Configure(failedReader{p}, nil), ref, WithDeleteOnClose(false))
 	require.NoError(t, err)
 	_, err = b.Read(ctx, "file")
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
@@ -304,23 +314,21 @@ func TestHandleErrors(t *testing.T) {
 func TestTemplateSelection(t *testing.T) {
 	ctx := t.Context()
 	p := new(boxProvider)
-	source := driver.Configure(p, nil, nil)
+	source := driver.Configure(p, nil)
 	template := WithTemplate(driver.NewTemplate("local", "", "fixture"))
 	_, err := Create(ctx, source, WithTemplate(Template{}))
 	assert.ErrorIs(t, err, driver.ErrInvalid)
-	_, err = Create(ctx, source, template)
-	assert.ErrorIs(t, err, driver.ErrUnsupported)
 	_, err = Open(ctx, source, Ref{ID: "existing"}, template)
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 
-	source = driver.Configure(p, nil, func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
+	p.onCreate = func(_ context.Context, opts driver.CreateOptions) (Ref, error) {
 		_, selected, err := opts.Select("local", Template{})
 		if err != nil {
 			return Ref{}, err
 		}
 		assert.Equal(t, time.Minute, opts.IdleTimeout)
 		return Ref{ID: selected, Name: opts.RequestID}, nil
-	})
+	}
 	_, err = Create(ctx, source, WithTemplate(driver.NewTemplate("other", "", "fixture")))
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 	box, err := Create(ctx, source, template, WithName("named"), WithSandboxIdleTimeout(time.Minute))

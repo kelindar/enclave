@@ -14,27 +14,36 @@ import (
 )
 
 func TestSnapshot(t *testing.T) {
-	requestName, want := "override", "other"
+	snapshots := map[string]string{"override": "other", "chat": "seed"}
 	conformance.Serve(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v2/box/from-snapshot", r.URL.Path)
 		var body map[string]any
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, want, body["snapshot_id"])
-		assert.Equal(t, requestName, body["name"])
+		name, ok := body["name"].(string)
+		assert.True(t, ok)
+		assert.Contains(t, snapshots, name)
+		assert.Equal(t, snapshots[name], body["snapshot_id"])
 		assert.Contains(t, body, "attach_headers")
 		assert.Equal(t, "fixture.example", r.URL.Host)
 		assert.Equal(t, map[string]any{"mode": "custom", "denied_cidrs": nil, "allowed_cidrs": nil, "allowed_domains": []any{"example.org"}}, body["network_policy"])
-		_, _ = w.Write([]byte(`{"id":"box_1","name":"chat","status":"running"}`))
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"id": "box_1", "name": name, "status": "running"}))
 	})
 	p := upstash.New("key", upstash.WithHTTPClient(&http.Client{}), upstash.WithEndpoint("https://fixture.example"), upstash.WithSnapshot("seed"), upstash.WithAllowedDomains("example.org"),
 		upstash.WithHeaders(map[string]map[string]string{"gateway.example": {"Authorization": "fixture"}}))
-	box, err := enclave.Create(t.Context(), p, enclave.WithName(requestName), enclave.WithTemplate(upstash.Snapshot(want)))
-	require.NoError(t, err)
-	assert.NoError(t, box.Close())
-	requestName, want = "chat", "seed"
-	ref, err := driver.Create(t.Context(), p, "chat")
-	require.NoError(t, err)
-	require.Equal(t, "box_1", ref.ID)
+	for name, snapshot := range snapshots {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			opts := []enclave.Option{enclave.WithName(name)}
+			if name == "override" {
+				opts = append(opts, enclave.WithTemplate(upstash.Snapshot(snapshot)))
+			}
+			box, err := enclave.Create(t.Context(), p, opts...)
+			require.NoError(t, err)
+			assert.Equal(t, "box_1", box.Ref().ID)
+			assert.Equal(t, name, box.Ref().Name)
+			assert.NoError(t, box.Close())
+		})
+	}
 }
 
 func TestNilOption(t *testing.T) {
