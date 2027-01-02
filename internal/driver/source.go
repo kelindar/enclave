@@ -37,6 +37,7 @@ type Source struct {
 	create   func(context.Context, ProvisionOptions) (SandboxRef, error)
 }
 
+// Configure binds a driver to its optional per-call creation policy.
 func Configure(p Driver, err error, create func(context.Context, ProvisionOptions) (SandboxRef, error)) Source {
 	if create == nil && p != nil {
 		create = func(ctx context.Context, o ProvisionOptions) (SandboxRef, error) {
@@ -53,6 +54,7 @@ func Configure(p Driver, err error, create func(context.Context, ProvisionOption
 // Template holds a driver's private, immutable source selection.
 type Template struct{ value any }
 
+// NewTemplate wraps a provider-specific selection for one Create call.
 func NewTemplate(value any) Template { return Template{value: value} }
 
 // TemplateValue rejects a selection made for a different provider.

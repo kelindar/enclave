@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const retryAfterHeader = "Retry-After"
+
 func TestCredentialHeader(t *testing.T) {
 	for _, tc := range []struct{ header, token, name, value string }{
 		{"", "key", "Authorization", "Bearer key"},
@@ -111,7 +113,7 @@ func TestRetryAfter(t *testing.T) {
 		"9223372037":                     nil, // Overflows time.Duration.
 		"999999999999999999999999999999": nil,
 	} {
-		assert.Equal(t, want, RetryAfter(http.Header{"Retry-After": {header}}, now), header)
+		assert.Equal(t, want, RetryAfter(http.Header{retryAfterHeader: {header}}, now), header)
 	}
 }
 
@@ -121,7 +123,7 @@ func TestRetryHeader(t *testing.T) {
 	client := &http.Client{Transport: RoundTripper(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusTooManyRequests,
-			Header:     http.Header{"Retry-After": {"1"}},
+			Header:     http.Header{retryAfterHeader: {"1"}},
 			Body:       http.NoBody,
 		}, nil
 	})}
@@ -143,7 +145,7 @@ func TestRetryHeaderPropagation(t *testing.T) {
 	t.Run("decode", func(t *testing.T) {
 		now := time.Now().UTC()
 		resp := &http.Response{
-			Header: http.Header{"Retry-After": {"2"}},
+			Header: http.Header{retryAfterHeader: {"2"}},
 			Body:   io.NopCloser(strings.NewReader("{")),
 		}
 		err := DecodeJSONReply(resp, nil, new(string), sandbox.Error{Kind: sandbox.ErrTemporary}, JSONReplyOptions{})
@@ -155,7 +157,7 @@ func TestRetryHeaderPropagation(t *testing.T) {
 
 	t.Run("handshake", func(t *testing.T) {
 		now := time.Now().UTC()
-		resp := &http.Response{Header: http.Header{"Retry-After": {"3"}}, Body: http.NoBody}
+		resp := &http.Response{Header: http.Header{retryAfterHeader: {"3"}}, Body: http.NoBody}
 		failure := HandshakeError(resp, "connect", sandbox.NotDispatched, io.ErrClosedPipe)
 		require.NotNil(t, failure.RetryAfter)
 		assert.WithinDuration(t, now.Add(3*time.Second), *failure.RetryAfter, 2*time.Second)

@@ -31,7 +31,7 @@ func (c *Client) Fork(ctx context.Context, source, id, name string) (sandbox.San
 	if err != nil {
 		return recovery, err
 	}
-	defer resp.Body.Close()
+	defer resp.Body.Close() //nolint:errcheck // Closing the stream cannot change a verified fork outcome.
 
 	return readFork(resp, recovery)
 }
@@ -50,12 +50,12 @@ func readFork(resp *http.Response, recovery sandbox.SandboxRef) (sandbox.Sandbox
 		}
 		err := read(&event)
 		switch {
-		case err == io.EOF:
+		case errors.Is(err, io.EOF):
 			failure.Cause = io.ErrUnexpectedEOF
 		case err != nil:
 			failure.Cause = err
 		case event.Type == errorEvent:
-			failure.Kind, failure.Outcome = event.Error.forkFailure()
+			failure.Outcome, failure.Kind = event.Error.forkFailure()
 			failure.RequestID = cmp.Or(failure.RequestID, event.Error.RequestID)
 			failure.Cause = errors.New(event.Error.Message)
 		case event.Type != "fork":
@@ -69,15 +69,15 @@ func readFork(resp *http.Response, recovery sandbox.SandboxRef) (sandbox.Sandbox
 	}
 }
 
-func (e providerError) forkFailure() (error, sandbox.Outcome) {
+func (e providerError) forkFailure() (sandbox.Outcome, error) {
 	switch e.Code {
 	case "not_found":
-		return sandbox.ErrNotFound, sandbox.Rejected
+		return sandbox.Rejected, sandbox.ErrNotFound
 	case "conflict", "source_busy", "storage_busy":
-		return sandbox.ErrConflict, sandbox.Rejected
+		return sandbox.Rejected, sandbox.ErrConflict
 	case "rate_limited", "fork_limit_reached", "org_limit_exceeded":
-		return sandbox.ErrRateLimit, sandbox.Rejected
+		return sandbox.Rejected, sandbox.ErrRateLimit
 	default:
-		return sandbox.ErrUnknown, sandbox.Unknown
+		return sandbox.Unknown, sandbox.ErrUnknown
 	}
 }

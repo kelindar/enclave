@@ -22,6 +22,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	providerName = "sprites"
+	childName    = "child"
+	getChild     = "GET /v1/sprites/" + childName
+)
+
 func ExampleCheckpoint() {
 	provider := sprites.New(os.Getenv("SPRITES_TOKEN"))
 	box, err := enclave.Create(context.Background(), provider,
@@ -30,8 +36,10 @@ func ExampleCheckpoint() {
 		// Reconcile any partial reference before another attempt.
 		return
 	}
-	defer box.Close()
 	fmt.Println(box.Ref())
+	if err := box.Close(); err != nil {
+		fmt.Println(err)
+	}
 }
 
 func TestInvalidName(t *testing.T) {
@@ -79,15 +87,15 @@ func TestCheckpointFork(t *testing.T) {
 		t.Run(fmt.Sprint("delete=", remove), func(t *testing.T) {
 			var calls []string
 			p := forkProvider(t, &calls)
-			opts := []enclave.Option{enclave.WithName("child"), enclave.WithTemplate(sprites.Checkpoint("template", "v1/opaque"))}
+			opts := []enclave.Option{enclave.WithName(childName), enclave.WithTemplate(sprites.Checkpoint("template", "v1/opaque"))}
 			if remove {
 				opts = append(opts, enclave.WithDeleteOnClose(true))
 			}
 			box, err := enclave.Create(t.Context(), p, opts...)
 			require.NoError(t, err)
-			assert.Equal(t, enclave.Ref{Provider: "sprites", ID: "child-id", Name: "child"}, box.Ref())
+			assert.Equal(t, enclave.Ref{Provider: providerName, ID: "child-id", Name: childName}, box.Ref())
 			assert.NoError(t, box.Close())
-			want := []string{"POST /v1/sprites/template/fork", "GET /v1/sprites/child"}
+			want := []string{"POST /v1/sprites/template/fork", getChild}
 			if remove {
 				want = append(want, "DELETE /v1/sprites/child")
 			} else {
@@ -140,7 +148,7 @@ func TestConcurrentForks(t *testing.T) {
 			t.Parallel()
 			box, err := enclave.Create(t.Context(), p, enclave.WithName(name), enclave.WithTemplate(sprites.Checkpoint("base", "seed-"+name)))
 			require.NoError(t, err)
-			assert.Equal(t, enclave.Ref{Provider: "sprites", ID: "id-" + name, Name: name}, box.Ref())
+			assert.Equal(t, enclave.Ref{Provider: providerName, ID: "id-" + name, Name: name}, box.Ref())
 			assert.NoError(t, box.Close())
 		})
 	}
@@ -201,25 +209,25 @@ func TestForkRecovery(t *testing.T) {
 			defer cancel()
 			post := conformance.Exchange{Request: "POST /v1/sprites/base/fork", Err: failure, Check: func(r *http.Request) {
 				assert.Nil(t, r.GetBody)
-				if failure == context.Canceled {
+				if errors.Is(failure, context.Canceled) {
 					cancel()
 					assert.ErrorIs(t, r.Context().Err(), context.Canceled)
 				}
 			}}
 			p := sprites.New("key", sprites.WithHTTPClient(&http.Client{Transport: conformance.HTTP(t, nil, post)}))
-			box, err := enclave.Create(attempt, p, enclave.WithTemplate(sprites.Checkpoint("base", "v1")), enclave.WithName("child"), enclave.WithDeleteOnClose(true))
+			box, err := enclave.Create(attempt, p, enclave.WithTemplate(sprites.Checkpoint("base", "v1")), enclave.WithName(childName), enclave.WithDeleteOnClose(true))
 			assert.ErrorIs(t, err, driver.ErrUnknown)
 			assert.ErrorIs(t, err, failure)
 			require.NotNil(t, box)
-			assert.Equal(t, enclave.Ref{Provider: "sprites", Name: "child"}, box.Ref())
+			assert.Equal(t, enclave.Ref{Provider: providerName, Name: childName}, box.Ref())
 			assert.NoError(t, box.Close())
 			assert.ErrorIs(t, box.Delete(ctx), driver.ErrInvalid)
 
-			get := conformance.Exchange{Request: "GET /v1/sprites/child", Response: `{"name":"child","id":"c1"}`}
+			get := conformance.Exchange{Request: getChild, Response: `{"name":"child","id":"c1"}`}
 			fresh := sprites.New("key", sprites.WithHTTPClient(&http.Client{Transport: conformance.HTTP(t, nil, get, get)}))
 			ref, err := sprites.ResolveName(ctx, fresh, box.Ref().Name)
 			require.NoError(t, err)
-			assert.Equal(t, enclave.Ref{Provider: "sprites", Name: "child", ID: "c1"}, ref)
+			assert.Equal(t, enclave.Ref{Provider: providerName, Name: childName, ID: "c1"}, ref)
 			reopened, err := enclave.Open(ctx, fresh, ref)
 			require.NoError(t, err)
 			assert.NoError(t, reopened.Close())
@@ -228,15 +236,15 @@ func TestForkRecovery(t *testing.T) {
 }
 
 func TestResolveMiss(t *testing.T) {
-	_, err := sprites.ResolveName(t.Context(), sprites.New("key", nil), "child")
+	_, err := sprites.ResolveName(t.Context(), sprites.New("key", nil), childName)
 	assert.ErrorIs(t, err, driver.ErrInvalid)
 	for _, reply := range []conformance.Exchange{
-		{Request: "GET /v1/sprites/child", Status: 404},
-		{Request: "GET /v1/sprites/child", Response: `{"name":"base","id":"s"}`},
-		{Request: "GET /v1/sprites/child", Response: `{"name":"child"}`},
+		{Request: getChild, Status: 404},
+		{Request: getChild, Response: `{"name":"base","id":"s"}`},
+		{Request: getChild, Response: `{"name":"child"}`},
 	} {
 		p := sprites.New("key", sprites.WithHTTPClient(&http.Client{Transport: conformance.HTTP(t, nil, reply)}))
-		ref, err := sprites.ResolveName(t.Context(), p, "child")
+		ref, err := sprites.ResolveName(t.Context(), p, childName)
 		assert.Error(t, err)
 		assert.Empty(t, ref.ID)
 	}
@@ -285,7 +293,7 @@ func deleteFork(ctx context.Context, p enclave.Provider, name string, box *encla
 }
 
 func TestForkCleanup(t *testing.T) {
-	get := conformance.Exchange{Request: "GET /v1/sprites/child", Response: `{"name":"child","id":"c1"}`}
+	get := conformance.Exchange{Request: getChild, Response: `{"name":"child","id":"c1"}`}
 	changed := conformance.Exchange{Request: get.Request, Response: `{"name":"child","id":"replacement"}`}
 	miss := conformance.Exchange{Request: get.Request, Status: 404}
 	for _, tc := range []struct {
@@ -301,7 +309,7 @@ func TestForkCleanup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := sprites.New("key", sprites.WithHTTPClient(&http.Client{Transport: conformance.HTTP(t, nil, tc.steps...)}))
-			assert.ErrorIs(t, deleteFork(t.Context(), p, "child", nil, tc.createErr), tc.want)
+			assert.ErrorIs(t, deleteFork(t.Context(), p, childName, nil, tc.createErr), tc.want)
 		})
 	}
 }
@@ -341,9 +349,27 @@ func TestLiveCheckpoint(t *testing.T) {
 
 	worker, err := first.Start(ctx, enclave.Command{Argv: workerArgv})
 	require.NoError(t, err)
-	defer worker.Close()
-	go func() { _, _ = io.Copy(io.Discard, worker.Stderr) }()
-	_, err = io.WriteString(worker.Stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}`+"\n")
+	defer func() { assert.NoError(t, worker.Close()) }()
+	checkWorker(t, worker)
+
+	marker := "/tmp/" + first.Ref().Name
+	value := []byte("created in checkpoint child A\n")
+	require.NoError(t, first.Write(ctx, marker, value))
+	_, err = second.Read(ctx, marker)
+	assert.ErrorIs(t, err, driver.ErrNotFound)
+
+	reopened, err := enclave.Open(ctx, provider, first.Ref())
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, reopened.Close()) }()
+	got, err := reopened.Read(ctx, marker)
+	require.NoError(t, err)
+	assert.Equal(t, value, got)
+}
+
+func checkWorker(t *testing.T, worker *enclave.Process) {
+	t.Helper()
+	go io.Copy(io.Discard, worker.Stderr) //nolint:errcheck // Closing the worker interrupts this drain.
+	_, err := io.WriteString(worker.Stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}`+"\n")
 	require.NoError(t, err)
 	var reply struct {
 		ID     int `json:"id"`
@@ -355,17 +381,4 @@ func TestLiveCheckpoint(t *testing.T) {
 	require.Equal(t, 1, reply.ID)
 	require.Equal(t, 1, reply.Result.Version)
 	require.NoError(t, worker.Stdin.Close())
-
-	marker := "/tmp/" + first.Ref().Name
-	value := []byte("created in checkpoint child A\n")
-	require.NoError(t, first.Write(ctx, marker, value))
-	_, err = second.Read(ctx, marker)
-	assert.ErrorIs(t, err, driver.ErrNotFound)
-
-	reopened, err := enclave.Open(ctx, provider, first.Ref())
-	require.NoError(t, err)
-	defer reopened.Close()
-	got, err := reopened.Read(ctx, marker)
-	require.NoError(t, err)
-	assert.Equal(t, value, got)
 }

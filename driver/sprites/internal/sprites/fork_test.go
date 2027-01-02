@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const childName = "child"
+
 func TestForkStream(t *testing.T) {
 	client := spriteRoutes(t, conformance.Exchange{
 		Request: "POST /v1/sprites/template/fork",
@@ -21,9 +23,9 @@ func TestForkStream(t *testing.T) {
 		ResponseBody: iotest.OneByteReader(strings.NewReader(
 			`{"type":"info"}` + "\n" + `{"type":"fork","sprite":{"id":"child-id","name":"child"}}`)),
 	})
-	ref, err := client.Fork(t.Context(), "template", "v1", "child")
+	ref, err := client.Fork(t.Context(), "template", "v1", childName)
 	require.NoError(t, err)
-	assert.Equal(t, sandbox.SandboxRef{Provider: provider, ID: "child-id", Name: "child"}, ref)
+	assert.Equal(t, sandbox.SandboxRef{Provider: provider, ID: "child-id", Name: childName}, ref)
 }
 
 func TestForkFailures(t *testing.T) {
@@ -35,11 +37,11 @@ func TestForkFailures(t *testing.T) {
 		outcome  sandbox.Outcome
 	}{
 		{"empty", 200, "", sandbox.ErrUnknown, sandbox.Unknown},
-		{"progress", 200, `{"type":"complete"}`, sandbox.ErrUnknown, sandbox.Unknown},
+		{"progress", 200, `{"type":"complete","data":"v1"}`, sandbox.ErrUnknown, sandbox.Unknown},
 		{"truncated", 200, `{"type":"fork","sprite":`, sandbox.ErrUnknown, sandbox.Unknown},
 		{"source", 200, `{"type":"fork","sprite":{"name":"base","id":"s1"}}`, sandbox.ErrUnknown, sandbox.Unknown},
-		{"missing name", 200, `{"type":"fork","sprite":{"id":"s1"}}`, sandbox.ErrUnknown, sandbox.Unknown},
-		{"missing id", 200, `{"type":"fork","sprite":{"name":"child"}}`, sandbox.ErrUnknown, sandbox.Unknown},
+		{"missing child name", 200, `{"type":"fork","sprite":{"id":"s1"}}`, sandbox.ErrUnknown, sandbox.Unknown},
+		{"missing child id", 200, `{"type":"fork","sprite":{"name":"child"}}`, sandbox.ErrUnknown, sandbox.Unknown},
 		{"busy", 200, `{"type":"error","error":{"code":"source_busy","message":"busy"}}`, sandbox.ErrConflict, sandbox.Rejected},
 		{"missing", 200, `{"type":"error","error":{"code":"not_found"}}`, sandbox.ErrNotFound, sandbox.Rejected},
 		{"capacity", 200, `{"type":"error","error":{"code":"fork_limit_reached"}}`, sandbox.ErrRateLimit, sandbox.Rejected},
@@ -58,7 +60,7 @@ func TestForkFailures(t *testing.T) {
 				exchange.ResponseHeaders.Set("Retry-After", "12")
 			}
 			client := spriteRoutes(t, exchange)
-			ref, err := client.Fork(t.Context(), "base", "v1", "child")
+			ref, err := client.Fork(t.Context(), "base", "v1", childName)
 			var failure *sandbox.Error
 			require.ErrorAs(t, err, &failure)
 			assert.Equal(t, tc.kind, failure.Kind)
@@ -68,15 +70,15 @@ func TestForkFailures(t *testing.T) {
 				require.NotNil(t, failure.RetryAfter)
 				assert.WithinDuration(t, time.Now().Add(12*time.Second), *failure.RetryAfter, time.Second)
 			}
-			assert.Equal(t, sandbox.SandboxRef{Provider: provider, Name: "child"}, ref)
+			assert.Equal(t, sandbox.SandboxRef{Provider: provider, Name: childName}, ref)
 		})
 	}
 }
 
 func TestForkLostResponse(t *testing.T) {
 	client := spriteRoutes(t, conformance.Exchange{Request: "POST /v1/sprites/base/fork", Err: io.ErrUnexpectedEOF})
-	ref, err := client.Fork(t.Context(), "base", "v1", "child")
+	ref, err := client.Fork(t.Context(), "base", "v1", childName)
 	assert.ErrorIs(t, err, sandbox.ErrUnknown)
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	assert.Equal(t, sandbox.SandboxRef{Provider: provider, Name: "child"}, ref)
+	assert.Equal(t, sandbox.SandboxRef{Provider: provider, Name: childName}, ref)
 }

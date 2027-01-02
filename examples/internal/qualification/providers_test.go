@@ -111,10 +111,10 @@ func TestTemplateProviders(t *testing.T) {
 		template enclave.Template
 		kind     error
 	}{
-		"sprites":    {sprites.New("key", sprites.WithHTTPClient(client)), upstash.Snapshot("snapshot"), sandbox.ErrInvalid},
-		"upstash":    {upstash.New("key", upstash.WithHTTPClient(client)), munito.Template("image"), sandbox.ErrInvalid},
-		"munito":     {munito.New("key", munito.WithHTTPClient(client)), sprites.Checkpoint("base", "v1"), sandbox.ErrInvalid},
-		"cloudflare": {cloudflare.New("https://fixture.example", "key", cloudflare.WithHTTPClient(client)), sprites.Checkpoint("base", "v1"), sandbox.ErrUnsupported},
+		"sprites with snapshot":      {sprites.New("key", sprites.WithHTTPClient(client)), upstash.Snapshot("snapshot"), sandbox.ErrInvalid},
+		"upstash with template":      {upstash.New("key", upstash.WithHTTPClient(client)), munito.Template("image"), sandbox.ErrInvalid},
+		"munito with checkpoint":     {munito.New("key", munito.WithHTTPClient(client)), sprites.Checkpoint("base", "v1"), sandbox.ErrInvalid},
+		"cloudflare with checkpoint": {cloudflare.New("https://fixture.example", "key", cloudflare.WithHTTPClient(client)), sprites.Checkpoint("base", "v1"), sandbox.ErrUnsupported},
 	} {
 		t.Run(name, func(t *testing.T) {
 			box, err := enclave.Create(t.Context(), tc.provider, enclave.WithTemplate(tc.template))

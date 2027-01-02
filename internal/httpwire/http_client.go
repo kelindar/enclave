@@ -127,7 +127,7 @@ func Send(ctx context.Context, client *http.Client, method string, target Route,
 	defer resp.Body.Close()
 	retry := RetryAfter(resp.Header, time.Now())
 	failure := policy.Rejection(req, resp)
-	if detail, ok := failure.(*sandbox.Error); ok && retry != nil {
+	if detail, ok := errors.AsType[*sandbox.Error](failure); ok && retry != nil {
 		result := *detail
 		result.RetryAfter = retry
 		return nil, &result
